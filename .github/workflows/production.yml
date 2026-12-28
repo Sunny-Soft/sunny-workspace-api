@@ -77,6 +77,19 @@ jobs:
       packages: read
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Upload production Compose file
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.PROD_SSH_HOST || vars.PROD_SSH_HOST }}
+          username: ${{ secrets.SSH_USER || vars.SSH_USER }}
+          port: ${{ secrets.SSH_PORT || vars.SSH_PORT || 22 }}
+          key: ${{ secrets.PROD_SSH_PRIVATE_KEY || secrets.PROD_SSH_KEY }}
+          source: docker-compose.production.yml
+          target: ${{ vars.DEPLOY_DIR || '~/sunny-workspace-api' }}
+
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1.2.0
         env:
@@ -137,7 +150,7 @@ jobs:
               echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
             fi
 
-            docker compose pull api
-            docker compose up -d --remove-orphans
+            docker compose -f docker-compose.yml pull api
+            docker compose -f docker-compose.yml up -d --remove-orphans
             docker image prune -f
-            docker compose ps
+            docker compose -f docker-compose.yml ps
