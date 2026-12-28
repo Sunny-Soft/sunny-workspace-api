@@ -90,6 +90,19 @@ jobs:
           source: docker-compose.production.yml
           target: ${{ vars.DEPLOY_DIR || '~/sunny-workspace-api' }}
 
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Upload production Compose file
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.PROD_SSH_HOST || vars.PROD_SSH_HOST }}
+          username: ${{ secrets.SSH_USER || vars.SSH_USER }}
+          port: ${{ secrets.SSH_PORT || vars.SSH_PORT || 22 }}
+          key: ${{ secrets.PROD_SSH_PRIVATE_KEY || secrets.PROD_SSH_KEY }}
+          source: docker-compose.production.yml
+          target: ${{ vars.DEPLOY_DIR || '~/sunny-workspace-api' }}
+
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1.2.0
         env:
@@ -153,4 +166,4 @@ jobs:
             docker compose -f docker-compose.production.yml pull api
             docker compose -f docker-compose.production.yml up -d --remove-orphans
             docker image prune -f
-            docker compose -f docker-compose.production.yml ps
+            docker compose ps
