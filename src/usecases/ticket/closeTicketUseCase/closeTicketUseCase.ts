@@ -1,5 +1,5 @@
 import { getRepository } from '@raymondfox/lite-orm';
-import { Channel, Client, Message, Ticket } from '../../../entities';
+import { Channel, Client, Department, Message, Ticket } from '../../../entities';
 import { channelDispatcher } from '../../../services/channels/channel-dispatcher.service';
 import { socketEmitter } from '../../../services/realtime/socket-emitter.service';
 import { httpError } from '../../../utils/http-error.util';
@@ -20,11 +20,35 @@ export default class CloseTicketUseCase {
       throw httpError(400, 'Este atendimento já está encerrado.', 'ALREADY_CLOSED');
     }
 
+    let departmentId = ticket.departmentId ?? null;
+    let departmentName = ticket.department;
+
+    if (!departmentName || departmentName.trim().toLowerCase() === 'aguardando') {
+      const deptRepo = getRepository(Department);
+      let actorDept: Department | null = null;
+      if (actor.departmentId) {
+        actorDept = await deptRepo.findById(actor.departmentId).catch(() => null);
+      }
+      if (!actorDept && actor.department && actor.department.trim().toLowerCase() !== 'aguardando') {
+        actorDept = await deptRepo
+          .findOne({ filters: { name: actor.department.trim(), isActive: true } })
+          .catch(() => null);
+      }
+      if (actorDept && actorDept.isActive) {
+        departmentId = actorDept.id;
+        departmentName = actorDept.name;
+      } else if (actor.department && actor.department.trim().toLowerCase() !== 'aguardando') {
+        departmentName = actor.department.trim();
+      }
+    }
+
     const now = new Date();
     const [updated] = await ticketRepo.update(
       { id: ticket.id },
       {
         status: 'Encerrado',
+        departmentId,
+        department: departmentName,
         closedById: actor.userId,
         closedByName: actor.username,
         closedAt: now,

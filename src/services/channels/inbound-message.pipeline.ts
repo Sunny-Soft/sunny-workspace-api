@@ -15,6 +15,7 @@ import {
   Message,
   RawMessage,
   Ticket,
+  User,
   VCardContact,
 } from '../../entities';
 import { env } from '../../config/env';
@@ -441,10 +442,17 @@ class InboundMessagePipeline {
             ? 'resolução em andamento'
             : `nova mensagem dentro de ${env.ticket.reopenWindowMinutes} minutos`;
 
+        const { departmentId: reopenDeptId, department: reopenDeptName } =
+          await this.resolveReopenDepartment(latestClosed);
+
         const [reopened] = await ticketRepo.update(
           { id: latestClosed.id },
           {
             status: 'Aguardando',
+            departmentId: reopenDeptId,
+            department: reopenDeptName,
+            acceptedById: null,
+            acceptedByName: null,
             openedAt: new Date(),
             closedAt: null,
             closedById: null,
@@ -456,12 +464,23 @@ class InboundMessagePipeline {
           },
         );
 
-        const target = reopened || latestClosed;
+        const target = reopened || {
+          ...latestClosed,
+          status: 'Aguardando',
+          departmentId: reopenDeptId,
+          department: reopenDeptName,
+          acceptedById: null,
+          acceptedByName: null,
+        };
+        const deptSuffix =
+          reopenDeptName && reopenDeptName.toLowerCase() !== 'aguardando'
+            ? ` no setor ${reopenDeptName}`
+            : '';
         const sysMsg = await getRepository(Message).insert({
           ticketId: target.id,
           channelId: channel.id,
           clientId: client.id,
-          body: `Atendimento reaberto automaticamente (${reasonText}).`,
+          body: `Atendimento reaberto automaticamente (${reasonText})${deptSuffix}.`,
           type: 'system',
           direction: 'system',
           visibility: 'public',
@@ -469,12 +488,20 @@ class InboundMessagePipeline {
           status: 'sent',
           delivered: true,
           read: true,
-          metadata: { event: 'ticket-auto-reopened' },
+          metadata: {
+            event: 'ticket-auto-reopened',
+            departmentId: reopenDeptId,
+            department: reopenDeptName,
+          },
         });
+
+        const company = target.companyId
+          ? await getRepository(Company).findById(target.companyId).catch(() => null)
+          : null;
 
         socketEmitter.emitToTickets('ticket:auto-reopened', {
           ticketId: target.id,
-          ticket: target,
+          ticket: { ...target, client, company },
           systemMessage: sysMsg,
         });
 
@@ -518,6 +545,90 @@ class InboundMessagePipeline {
     });
 
     return { ticket: created, createdNew: true };
+  }
+
+  /**
+   * Resolve o setor de destino para reabertura automática:
+   * 1. Setor atendível do último usuário que encerrou o atendimento (`closedById`)
+   * 2. Setor registrado no próprio atendimento encerrado (resolvendo `departmentId` se ausente)
+   * 3. Fallback para setor ativo do usuário que encerrou (caso o atendimento estivesse em 'Aguardando')
+   */
+  private async resolveReopenDepartment(
+    closedTicket: Ticket,
+  ): Promise<{ departmentId: string | null; department: string }> {
+    const deptRepo = getRepository(Department);
+
+    const findDepartment = async (
+      deptId?: string | null,
+      deptName?: string | null,
+    ): Promise<Department | null> => {
+      if (deptId) {
+        const byId = await deptRepo.findById(deptId).catch(() => null);
+        if (byId && byId.isActive) return byId;
+      }
+      const trimmed = (deptName || '').trim();
+      if (trimmed && trimmed.toLowerCase() !== 'aguardando') {
+        const byName = await deptRepo
+          .findOne({ filters: { name: trimmed, isActive: true } })
+          .catch(() => null);
+        if (byName) return byName;
+
+        const { rows } = await getPool()
+          .query<{ id: string; name: string; is_serviceable: boolean; is_active: boolean }>(
+            `SELECT id, name, is_serviceable, is_active
+             FROM departments
+             WHERE LOWER(name) = LOWER($1) AND is_active = TRUE
+             LIMIT 1`,
+            [trimmed],
+          )
+          .catch(() => ({ rows: [] }));
+        if (rows[0]) {
+          return {
+            id: rows[0].id,
+            name: rows[0].name,
+            isServiceable: rows[0].is_serviceable,
+            isActive: rows[0].is_active,
+          } as Department;
+        }
+      }
+      return null;
+    };
+
+    let closerDept: Department | null = null;
+    let closerRawDeptName: string | null = null;
+
+    if (closedTicket.closedById) {
+      const closedByUser = await getRepository(User)
+        .findById(closedTicket.closedById)
+        .catch(() => null);
+      if (closedByUser) {
+        closerRawDeptName = (closedByUser.department || '').trim() || null;
+        closerDept = await findDepartment(closedByUser.departmentId, closedByUser.department);
+        if (closerDept && closerDept.isServiceable) {
+          return { departmentId: closerDept.id, department: closerDept.name };
+        }
+      }
+    }
+
+    const ticketDept = await findDepartment(closedTicket.departmentId, closedTicket.department);
+    if (ticketDept) {
+      return { departmentId: ticketDept.id, department: ticketDept.name };
+    }
+
+    const rawTicketDept = (closedTicket.department || '').trim();
+    if (rawTicketDept && rawTicketDept.toLowerCase() !== 'aguardando') {
+      return { departmentId: closedTicket.departmentId ?? null, department: rawTicketDept };
+    }
+
+    if (closerDept) {
+      return { departmentId: closerDept.id, department: closerDept.name };
+    }
+
+    if (closerRawDeptName && closerRawDeptName.toLowerCase() !== 'aguardando') {
+      return { departmentId: null, department: closerRawDeptName };
+    }
+
+    return { departmentId: null, department: 'Aguardando' };
   }
 
   private emitTargetedTicketNotification(
