@@ -1,0 +1,143 @@
+name: Deploy Production (workspace-api)
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production-workspace-api
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build-and-push:
+    name: Build & Push Docker Image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_ref: ${{ steps.image.outputs.ref }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set lowercase image name
+        id: image
+        run: |
+          LOWER_NAME=$(echo "${{ env.IMAGE_NAME }}" | tr '[:upper:]' '[:lower:]')
+          echo "name=${LOWER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "ref=${{ env.REGISTRY }}/${LOWER_NAME}:latest" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ steps.image.outputs.name }}
+          tags: |
+            type=raw,value=latest
+            type=ref,event=branch
+            type=sha,format=short,prefix=sha-
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          platforms: linux/amd64
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy workspace-api to Production VPS
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          API_IMAGE: ${{ needs.build-and-push.outputs.image_ref }}
+          GHCR_USER: ${{ vars.GHCR_USER || github.actor }}
+          GHCR_TOKEN: ${{ secrets.GHCR_PAT || secrets.GITHUB_TOKEN }}
+          DEPLOY_DIR: ${{ vars.DEPLOY_DIR || '~/sunny-workspace-api' }}
+        with:
+          host: ${{ secrets.SSH_HOST || vars.SSH_HOST }}
+          username: ${{ secrets.SSH_USER || vars.SSH_USER }}
+          port: ${{ secrets.SSH_PORT || vars.SSH_PORT || 22 }}
+          key: ${{ secrets.SSH_PRIVATE_KEY || secrets.SSH_KEY }}
+          envs: API_IMAGE,GHCR_USER,GHCR_TOKEN,DEPLOY_DIR
+          script: |
+            set -euo pipefail
+
+            TARGET_DIR="${DEPLOY_DIR/#\~/$HOME}"
+            mkdir -p "$TARGET_DIR"
+            cd "$TARGET_DIR"
+
+            cat << 'EOF' > .env
+            API_IMAGE=${{ needs.build-and-push.outputs.image_ref }}
+            NODE_ENV=${{ secrets.NODE_ENV || vars.NODE_ENV || 'production' }}
+            HOST_PORT=${{ secrets.HOST_PORT || vars.HOST_PORT || '3032' }}
+            API_URL=${{ secrets.API_URL || vars.API_URL || 'https://api.workspace.sunnysoft.com.br' }}
+            CORS_ORIGIN=${{ secrets.CORS_ORIGIN || vars.CORS_ORIGIN || 'https://workspace.sunnysoft.com.br,https://sunnysoft.com.br,https://www.sunnysoft.com.br' }}
+            SCHEDULER_ENABLED=${{ secrets.SCHEDULER_ENABLED || vars.SCHEDULER_ENABLED || 'true' }}
+            PGHOST=${{ secrets.PGHOST || vars.PGHOST || 'host.docker.internal' }}
+            PGPORT=${{ secrets.PGPORT || vars.PGPORT || '5434' }}
+            PGUSER=${{ secrets.PGUSER || vars.PGUSER || 'accounthub' }}
+            PGPASSWORD=${{ secrets.PGPASSWORD || vars.PGPASSWORD }}
+            PGDATABASE=${{ secrets.PGDATABASE || vars.PGDATABASE || 'sunny_workspace' }}
+            PGSSL=${{ secrets.PGSSL || vars.PGSSL || 'false' }}
+            PG_POOL_MAX=${{ secrets.PG_POOL_MAX || vars.PG_POOL_MAX || '20' }}
+            RUN_MIGRATIONS_ON_STARTUP=${{ secrets.RUN_MIGRATIONS_ON_STARTUP || vars.RUN_MIGRATIONS_ON_STARTUP || 'true' }}
+            JWT_SECRET=${{ secrets.JWT_SECRET || vars.JWT_SECRET }}
+            JWT_EXPIRES_IN=${{ secrets.JWT_EXPIRES_IN || vars.JWT_EXPIRES_IN || '7d' }}
+            WHATSAPP_AUTO_CONNECT=${{ secrets.WHATSAPP_AUTO_CONNECT || vars.WHATSAPP_AUTO_CONNECT || 'false' }}
+            BAILEYS_LOG_LEVEL=${{ secrets.BAILEYS_LOG_LEVEL || vars.BAILEYS_LOG_LEVEL || 'warn' }}
+            STORAGE_ENABLED=${{ secrets.STORAGE_ENABLED || vars.STORAGE_ENABLED || 'true' }}
+            S3_ENDPOINT=${{ secrets.S3_ENDPOINT || vars.S3_ENDPOINT || 'http://rustfs:9000' }}
+            S3_REGION=${{ secrets.S3_REGION || vars.S3_REGION || 'us-east-1' }}
+            S3_BUCKET=${{ secrets.S3_BUCKET || vars.S3_BUCKET || 'sunny-workspace' }}
+            S3_ACCESS_KEY=${{ secrets.S3_ACCESS_KEY || vars.S3_ACCESS_KEY }}
+            S3_SECRET_KEY=${{ secrets.S3_SECRET_KEY || vars.S3_SECRET_KEY }}
+            S3_FORCE_PATH_STYLE=${{ secrets.S3_FORCE_PATH_STYLE || vars.S3_FORCE_PATH_STYLE || 'true' }}
+            CHAMADOS_CLIENTS_API_URL=${{ secrets.CHAMADOS_CLIENTS_API_URL || vars.CHAMADOS_CLIENTS_API_URL || 'https://chamados.sunnysoft.com.br/methods/client/get' }}
+            MONGO_URI=${{ secrets.MONGO_URI || vars.MONGO_URI }}
+            AI_PROVIDER_URL=${{ secrets.AI_PROVIDER_URL || vars.AI_PROVIDER_URL || 'https://api.openai.com/v1' }}
+            AI_API_KEY=${{ secrets.AI_API_KEY || vars.AI_API_KEY }}
+            AI_MODEL=${{ secrets.AI_MODEL || vars.AI_MODEL || 'gpt-4o-mini' }}
+            AI_STT_PROVIDER_URL=${{ secrets.AI_STT_PROVIDER_URL || vars.AI_STT_PROVIDER_URL }}
+            AI_STT_API_KEY=${{ secrets.AI_STT_API_KEY || vars.AI_STT_API_KEY }}
+            AI_STT_MODEL=${{ secrets.AI_STT_MODEL || vars.AI_STT_MODEL }}
+            EOF
+
+            if [ -n "$GHCR_TOKEN" ]; then
+              echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+            fi
+
+            docker compose pull api
+            docker compose up -d --remove-orphans
+            docker image prune -f
+            docker compose ps
