@@ -52,8 +52,8 @@ services:
       S3_ENDPOINT: ${S3_ENDPOINT:-http://rustfs:9000}
       S3_REGION: ${S3_REGION:-us-east-1}
       S3_BUCKET: ${S3_BUCKET:-sunny-workspace}
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?Defina S3_ACCESS_KEY no .env}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:?Defina S3_SECRET_KEY no .env}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-workspacesadmin}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-workspacesadmin}
       S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
       CHAMADOS_CLIENTS_API_URL: ${CHAMADOS_CLIENTS_API_URL:-https://chamados.sunnysoft.com.br/methods/client/get}
       MONGO_URI: ${MONGO_URI:-}
