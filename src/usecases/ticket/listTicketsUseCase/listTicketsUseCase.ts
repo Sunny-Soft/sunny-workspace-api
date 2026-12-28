@@ -1,5 +1,6 @@
 import { getPool, getRepository } from '@raymondfox/lite-orm';
 import { Channel, Ticket } from '../../../entities';
+import { whatsappChannelManager } from '../../../services/channels/whatsapp/whatsapp-channel.manager';
 import { ListTicketsUseCaseDTO } from './listTicketsUseCaseDTO';
 
 export default class ListTicketsUseCase {
@@ -84,11 +85,14 @@ export default class ListTicketsUseCase {
           'isHibernated',
           'createdAt',
           'updatedAt',
+          'client.id',
           'client.name',
           'client.pushname',
           'client.phone',
+          'client.lid',
           'client.email',
           'client.profilePicUrl',
+          'client.avatarStorageKey',
           'company.id',
           'company.name',
           'company.tradeName',
@@ -264,6 +268,26 @@ export default class ListTicketsUseCase {
       const tsB = new Date(b.lastMessage?.timestamp || b.updatedAt || b.createdAt || 0).getTime();
       return (Number.isNaN(tsB) ? 0 : tsB) - (Number.isNaN(tsA) ? 0 : tsA);
     });
+
+    // Dispara sincronização em background de fotos do WhatsApp para clientes ainda sem avatar
+    const syncedClients = new Set<string>();
+    for (const item of items as any[]) {
+      const client = item.client;
+      if (
+        item.channel?.type === 'whatsapp' &&
+        item.channelId &&
+        client?.id &&
+        !client.profilePicUrl &&
+        !client.avatarStorageKey &&
+        (client.phone || client.lid) &&
+        !syncedClients.has(client.id)
+      ) {
+        syncedClients.add(client.id);
+        void whatsappChannelManager
+          .syncClientProfilePicture(item.channelId, client)
+          .catch(() => undefined);
+      }
+    }
 
     return {
       ...result,

@@ -56,6 +56,8 @@ export default class TicketWorkContextUseCase {
            dr.development_id AS "developmentId",
            d.dev_code AS "devCode",
            d.status AS "devStatus",
+           kc.title AS "devStatusTitle",
+           kc.accent AS "devStatusAccent",
            rp.package_number AS "targetPackageNumber",
            rp.title AS "targetPackageTitle",
            rp.availability AS "targetPackageAvailability",
@@ -70,6 +72,7 @@ export default class TicketWorkContextUseCase {
          FROM dev_requests dr
          INNER JOIN systems s ON s.id = dr.system_id
          LEFT JOIN developments d ON d.id = dr.development_id
+         LEFT JOIN dev_kanban_columns kc ON kc.id = d.status
          LEFT JOIN release_packages rp ON rp.id = d.target_package_id
          WHERE (${matchClauses.map((c) => `dr.${c}`).join(' OR ')})
            AND dr.status <> 'recusada'

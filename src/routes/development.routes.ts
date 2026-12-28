@@ -1,11 +1,55 @@
 import { Router } from 'express';
 import { AuthenticatedRequest, authMiddleware } from '../middleware/auth.middleware';
+import DevKanbanColumnUseCase from '../usecases/dev-workflow/devKanbanColumnUseCase';
 import DevelopmentUseCase from '../usecases/dev-workflow/developmentUseCase';
 
 const router = Router();
 const useCase = new DevelopmentUseCase();
+const columnUseCase = new DevKanbanColumnUseCase();
 
 router.use(authMiddleware);
+
+router.get('/columns', async (_req, res, next) => {
+  try {
+    const columns = await columnUseCase.list();
+    res.json(columns);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/columns', async (req, res, next) => {
+  try {
+    const created = await columnUseCase.create(req.body || {});
+    res.status(201).json(created);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.patch('/columns/:columnId', async (req, res, next) => {
+  try {
+    const updated = await columnUseCase.update(String(req.params.columnId), req.body || {});
+    res.json(updated);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete('/columns/:columnId', async (req, res, next) => {
+  try {
+    const moveTo =
+      typeof req.body?.moveCardsToColumnId === 'string'
+        ? req.body.moveCardsToColumnId
+        : typeof req.query.moveCardsToColumnId === 'string'
+          ? req.query.moveCardsToColumnId
+          : null;
+    const result = await columnUseCase.remove(String(req.params.columnId), moveTo);
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
 
 router.get('/', async (req: AuthenticatedRequest, res, next) => {
   try {

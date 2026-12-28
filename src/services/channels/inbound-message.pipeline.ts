@@ -89,14 +89,16 @@ class InboundMessagePipeline {
     return next;
   }
 
-  async process(input: InboundMessageInput): Promise<{ ticket: Ticket; message: Message } | null> {
+  async process(
+    input: InboundMessageInput,
+  ): Promise<{ ticket: Ticket; message: Message; client: Client } | null> {
     const queueKey = `${input.channelId}:${input.conversationKey}`;
     return this.enqueue(queueKey, () => this.processSequential(input));
   }
 
   private async processSequential(
     input: InboundMessageInput,
-  ): Promise<{ ticket: Ticket; message: Message } | null> {
+  ): Promise<{ ticket: Ticket; message: Message; client: Client } | null> {
     const channel = await getRepository(Channel).findById(input.channelId);
     if (!channel || !channel.isActive) {
       log.warn(`Mensagem ignorada: canal ${input.channelId} inexistente ou inativo.`);
@@ -251,14 +253,27 @@ class InboundMessagePipeline {
     await getPool().query(`UPDATE tickets SET updated_at = NOW() WHERE id = $1`, [ticket.id]);
     currentTicket.updatedAt = new Date();
 
-    // 10. Emite evento em tempo real
+    // 10. Emite evento em tempo real (atualização da fila para todos os clientes conectados)
+    const company = currentTicket.companyId
+      ? await getRepository(Company).findById(currentTicket.companyId).catch(() => null)
+      : null;
+    const enrichedTicket = { ...currentTicket, client, company };
+
     socketEmitter.emitToTickets('message:received', {
       ticketId: currentTicket.id,
       channelId: channel.id,
-      ticket: currentTicket,
+      ticket: enrichedTicket,
       client,
       message: savedMessage,
     });
+
+    // Notificação direcionada conforme regras:
+    // - Sem setor selecionado ('Aguardando' / sem departmentId) -> não notifica ninguém
+    // - Com responsável -> notifica somente o responsável
+    // - Com setor definido e sem responsável -> notifica somente usuários desse setor
+    if (input.direction === 'inbound' && !input.isBackfill) {
+      this.emitTargetedTicketNotification(enrichedTicket, client, savedMessage, 'message');
+    }
 
     // 11. Regras de Bot (Welcome, Menu de Setores e Fora do Horário Comercial)
     const ageMinutes = (Date.now() - savedMessage.timestamp.getTime()) / 60_000;
@@ -268,10 +283,10 @@ class InboundMessagePipeline {
       ageMinutes <= env.ticket.botMaxMessageAgeMinutes;
 
     if (allowAutoReply) {
-      await this.runBotAutomation(channel, client, currentTicket, savedMessage, createdNew);
+      await this.runBotAutomation(channel, client, currentTicket, savedMessage, createdNew, company);
     }
 
-    return { ticket: currentTicket, message: savedMessage };
+    return { ticket: currentTicket, message: savedMessage, client };
   }
 
   private async resolveOrCreateClient(channel: Channel, input: InboundMessageInput): Promise<Client> {
@@ -430,11 +445,14 @@ class InboundMessagePipeline {
           { id: latestClosed.id },
           {
             status: 'Aguardando',
+            openedAt: new Date(),
             closedAt: null,
             closedById: null,
             closedByName: null,
             isHibernated: false,
             notifiedLevels: [],
+            unassignedDepartmentNotifiedAt: null,
+            waitingDepartmentNotifiedAt: null,
           },
         );
 
@@ -502,12 +520,45 @@ class InboundMessagePipeline {
     return { ticket: created, createdNew: true };
   }
 
+  private emitTargetedTicketNotification(
+    ticket: Ticket & { client?: Client; company?: Company | null },
+    client: Client,
+    message: Message | null,
+    reason: 'message' | 'department_selected' | 'transferred',
+  ): void {
+    const payload = {
+      id: message ? `ticket:${message.id}` : `ticket:${ticket.id}:${reason}:${Date.now()}`,
+      reason,
+      ticketId: ticket.id,
+      channelId: ticket.channelId,
+      ticket,
+      client,
+      message,
+    };
+
+    // Regra c: se já há um responsável no chat, notifica somente ele
+    if (ticket.acceptedById) {
+      socketEmitter.emitToUser(ticket.acceptedById, 'ticket:notify', payload);
+      return;
+    }
+
+    // Regra a: sem setor selecionado -> não notifica ninguém
+    const dept = (ticket.department || '').trim();
+    if (!dept || dept.toLowerCase() === 'aguardando') {
+      return;
+    }
+
+    // Regra b: setor selecionado (sem responsável) -> notifica apenas usuários desse setor
+    socketEmitter.emitToDepartment(dept, 'ticket:notify', payload);
+  }
+
   private async runBotAutomation(
     channel: Channel,
     client: Client,
     ticket: Ticket,
     inboundMsg: Message,
     createdNew: boolean,
+    company: Company | null = null,
   ): Promise<void> {
     try {
       // 1. Mensagem de boas-vindas em ticket novo
@@ -543,20 +594,38 @@ class InboundMessagePipeline {
               filters: { name: matched.department, isActive: true },
             });
 
-            await getRepository(Ticket).update(
+            const [updatedTicket] = await getRepository(Ticket).update(
               { id: ticket.id },
               {
                 departmentId: dept?.id ?? null,
                 department: matched.department,
                 invalidOptionCount: 0,
+                unassignedDepartmentNotifiedAt: null,
               },
             );
+
+            const resolvedTicket = {
+              ...(updatedTicket || ticket),
+              departmentId: dept?.id ?? null,
+              department: matched.department,
+              client,
+              company,
+            };
 
             socketEmitter.emitToTickets('ticket:department-updated', {
               ticketId: ticket.id,
               departmentId: dept?.id ?? null,
               department: matched.department,
+              ticket: resolvedTicket,
             });
+
+            // Regra b: ao selecionar o setor, notifica apenas os usuários deste setor
+            this.emitTargetedTicketNotification(
+              resolvedTicket,
+              client,
+              inboundMsg,
+              'department_selected',
+            );
 
             if (matched.replyContent?.trim()) {
               const replyText = this.interpolateTemplate(matched.replyContent, {
@@ -669,6 +738,108 @@ class InboundMessagePipeline {
       channelId: channel.id,
       message: botMsg,
     });
+  }
+
+  async sendUnassignedDepartmentReminder(ticketId: string): Promise<boolean> {
+    const ticket = await getRepository(Ticket).findById(ticketId);
+    if (!ticket || ticket.status !== 'Aguardando' || ticket.acceptedById) return false;
+    if (ticket.department && ticket.department.toLowerCase() !== 'aguardando') return false;
+
+    const [channel, client] = await Promise.all([
+      getRepository(Channel).findById(ticket.channelId),
+      getRepository(Client).findById(ticket.clientId),
+    ]);
+    if (!channel || !channel.isActive || !client) return false;
+
+    const menuOptions = await this.getEnabledMenuOptions(channel.id);
+    if (menuOptions.length === 0) return false;
+
+    const menuText = menuOptions.map((o) => `*${o.optionKey}* - ${o.label}`).join('\n');
+    const tpl = await this.resolveBotTemplate(channel.id, 'departmentReminder');
+    if (tpl && !tpl.isEnabled) return false;
+
+    const templateContent =
+      tpl?.content?.trim() ||
+      'Olá *{{nome|cliente}}*, com qual setor você gostaria de falar? Por favor, escolha uma das opções abaixo:\n\n{{menu}}';
+
+    const body = this.interpolateTemplate(templateContent, {
+      nome: client.name || client.pushname || 'Cliente',
+      menu: menuText,
+    });
+
+    await this.sendBotMessage(channel, client, ticket, body, 'departmentReminder');
+    return true;
+  }
+
+  async autoCloseUnassignedDepartmentTicket(ticketId: string): Promise<boolean> {
+    const db = getPool();
+    const now = new Date();
+    const closeMsgText = 'Atendimento encerrado, não identificamos com qual setor precisa falar.';
+
+    const closedRes = await db.query<{ id: string }>(
+      `UPDATE tickets
+       SET status = 'Encerrado',
+           closed_at = $2,
+           closed_by_id = NULL,
+           closed_by_name = 'Sistema',
+           close_reason = 'Triagem automática',
+           close_activity = 'Setor não selecionado',
+           resolution_status = 'nao_resolvido',
+           obs = $3,
+           is_hibernated = FALSE,
+           unread_count = 0
+       WHERE id = $1::uuid
+         AND status = 'Aguardando'
+         AND accepted_by_id IS NULL
+         AND (department_id IS NULL OR LOWER(COALESCE(department, '')) IN ('', 'aguardando'))
+       RETURNING id`,
+      [ticketId, now, closeMsgText],
+    );
+
+    if (!closedRes.rows.length) return false;
+
+    const ticket = await getRepository(Ticket).findById(ticketId);
+    if (!ticket) return false;
+
+    const [channel, client] = await Promise.all([
+      getRepository(Channel).findById(ticket.channelId),
+      getRepository(Client).findById(ticket.clientId),
+    ]);
+
+    const messageRepo = getRepository(Message);
+    const systemMessage = await messageRepo.insert({
+      ticketId: ticket.id,
+      channelId: ticket.channelId,
+      clientId: ticket.clientId,
+      body: 'Atendimento encerrado automaticamente após 5 minutos sem seleção de setor.',
+      type: 'system',
+      direction: 'system',
+      visibility: 'public',
+      timestamp: now,
+      status: 'sent',
+      delivered: true,
+      read: true,
+      metadata: { event: 'ticket-auto-closed-no-department' },
+    });
+
+    if (channel && channel.isActive && client) {
+      try {
+        await this.sendBotMessage(channel, client, ticket, closeMsgText, 'departmentTimeoutClosure');
+      } catch (err: any) {
+        log.warn(`Falha ao enviar mensagem de encerramento automático (${ticket.id}): ${err?.message}`);
+      }
+    }
+
+    socketEmitter.emitToTickets('ticket:closed', {
+      ticketId: ticket.id,
+      ticket,
+      closedById: null,
+      closedByName: 'Sistema',
+      closedAt: now.toISOString(),
+      systemMessage,
+    });
+
+    return true;
   }
 
   private async resolveBotTemplate(channelId: string, key: string): Promise<BotMessage | null> {

@@ -3,12 +3,12 @@ import { RequestValidatorSchema, Segments } from '../../../middleware/request-va
 
 export interface SummarizeConversationDTO {
   ticketId: string;
-  mode: 'summary' | 'task' | 'dev-request';
+  mode: 'summary' | 'task' | 'dev-request' | 'closure';
 }
 
 export const summarizeConversationSchema: Partial<RequestValidatorSchema> = {
   [Segments.BODY]: Joi.object({
     ticketId: Joi.string().uuid().required(),
-    mode: Joi.string().valid('summary', 'task', 'dev-request').default('summary'),
+    mode: Joi.string().valid('summary', 'task', 'dev-request', 'closure').default('summary'),
   }),
 };

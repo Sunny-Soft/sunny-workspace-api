@@ -26,17 +26,17 @@ import {
   updateDevelopmentChecklistItem,
 } from './development-extras.service';
 import { nextDevCode } from './devRequestUseCase';
+import DevKanbanColumnUseCase from './devKanbanColumnUseCase';
 import DevThreadUseCase, { DevActor } from './devThreadUseCase';
 
 export { VALID_DEV_STATUSES };
 
-const DONE_STATUSES = DONE_DEV_STATUSES;
-const STATUS_LABELS = DEV_STATUS_LABELS;
 const VALID_TYPES: DevItemType[] = ['bug', 'improvement', 'legislative'];
 const VALID_PRIORITIES: DevPriority[] = ['low', 'medium', 'high', 'urgent'];
 
 export default class DevelopmentUseCase {
   private readonly threads = new DevThreadUseCase();
+  private readonly columns = new DevKanbanColumnUseCase();
 
   async list(
     filters?: {
@@ -89,7 +89,7 @@ export default class DevelopmentUseCase {
 
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
-    const [rowsRes, relRes, subRes, watchersMap] = await Promise.all([
+    const [rowsRes, relRes, subRes, watchersMap, columnsMap] = await Promise.all([
       db.query(
         `SELECT
            d.id,
@@ -163,7 +163,10 @@ export default class DevelopmentUseCase {
          WHERE parent_id IS NOT NULL`,
       ),
       workNotifications.getWatchersMap('development'),
+      this.columns.getMap(),
     ]);
+
+    const isDoneStatus = (st: string) => columnsMap.get(st)?.isDone ?? DONE_DEV_STATUSES.has(st);
 
     // Indexa dependências e subtarefas em O(N) para highlight instantâneo no hover do Kanban
     const blockedByMap = new Map<string, Set<string>>();
@@ -198,7 +201,7 @@ export default class DevelopmentUseCase {
       }
       entry.ids.push(sub.id);
       entry.total += 1;
-      if (DONE_STATUSES.has(sub.status)) {
+      if (isDoneStatus(sub.status)) {
         entry.done += 1;
       } else if (sub.is_blocking_parent) {
         entry.blockingOpen += 1;
@@ -368,9 +371,13 @@ export default class DevelopmentUseCase {
         ? await getRepository(User).findById(input.assignedToId)
         : null;
 
-    const status: DevelopmentStatus = VALID_DEV_STATUSES.includes(input.status as DevelopmentStatus)
-      ? (input.status as DevelopmentStatus)
-      : 'backlog';
+    const columnsMap = await this.columns.getMap();
+    const defaultColId = await this.columns.getDefaultColumnId();
+    const status: DevelopmentStatus =
+      input.status && columnsMap.has(input.status) ? input.status : defaultColId;
+    const targetCol = columnsMap.get(status);
+    const statusTitle = targetCol?.title || DEV_STATUS_LABELS[status] || status;
+    const isDone = targetCol?.isDone ?? DONE_DEV_STATUSES.has(status);
 
     const maxPosRes = await getPool().query<{ maxPos: number }>(
       `SELECT COALESCE(MAX(position), -1)::int AS "maxPos" FROM developments WHERE status = $1`,
@@ -409,7 +416,7 @@ export default class DevelopmentUseCase {
       prUrl: (input.prUrl || '').trim(),
       dueDate: input.dueDate || null,
       startedAt: status === 'em_progresso' ? new Date() : null,
-      completedAt: DONE_STATUSES.has(status) ? new Date() : null,
+      completedAt: isDone ? new Date() : null,
       labels: Array.isArray(input.labels) ? input.labels.filter(Boolean) : [],
     });
 
@@ -434,17 +441,21 @@ export default class DevelopmentUseCase {
       actorId: actor.userId,
       actorName: actor.username,
       message: parentDev
-        ? `Criou subtarefa dependente de ${parentDev.devCode} em "${STATUS_LABELS[status]}"`
-        : `Criou o cartão na lista ${STATUS_LABELS[status]}`,
+        ? `Criou subtarefa dependente de ${parentDev.devCode} em "${statusTitle}"`
+        : `Criou o cartão na lista ${statusTitle}`,
       cardCode: created.devCode,
       cardTitle: created.title,
       boardLabel: 'Desenvolvimento',
-      listLabel: STATUS_LABELS[status],
+      listLabel: statusTitle,
       startedAt: created.startedAt || created.createdAt,
       extraRecipientIds: [assignee?.id],
     });
 
     if (parentDev) {
+      const parentStatusTitle =
+        columnsMap.get(parentDev.status)?.title ||
+        DEV_STATUS_LABELS[parentDev.status] ||
+        parentDev.status;
       await this.threads.addSystemEvent(
         parentDev.threadId,
         `${actor.username} abriu a subtarefa dependente ${devCode} ("${created.title}").`,
@@ -460,7 +471,7 @@ export default class DevelopmentUseCase {
         cardCode: parentDev.devCode,
         cardTitle: parentDev.title,
         boardLabel: 'Desenvolvimento',
-        listLabel: STATUS_LABELS[parentDev.status],
+        listLabel: parentStatusTitle,
         startedAt: parentDev.startedAt || parentDev.createdAt,
         extraRecipientIds: [parentDev.assignedToId, parentDev.createdById],
       });
@@ -531,15 +542,17 @@ export default class DevelopmentUseCase {
       }
     }
 
+    const columnsMap = await this.columns.getMap();
     const statusChanged =
       input.status !== undefined &&
-      VALID_DEV_STATUSES.includes(input.status) &&
+      columnsMap.has(input.status) &&
       input.status !== existing.status;
 
     if (statusChanged && input.status) {
       patch.status = input.status;
       if (input.status === 'em_progresso' && !existing.startedAt) patch.startedAt = new Date();
-      if (DONE_STATUSES.has(input.status) && !existing.completedAt) patch.completedAt = new Date();
+      const targetIsDone = columnsMap.get(input.status)?.isDone ?? DONE_DEV_STATUSES.has(input.status);
+      if (targetIsDone && !existing.completedAt) patch.completedAt = new Date();
     }
 
     if (Object.keys(patch).length > 0) {
@@ -556,6 +569,8 @@ export default class DevelopmentUseCase {
     }
 
     const effectiveStatus = (statusChanged && input.status ? input.status : existing.status) as DevelopmentStatus;
+    const effectiveStatusTitle =
+      columnsMap.get(effectiveStatus)?.title || DEV_STATUS_LABELS[effectiveStatus] || effectiveStatus;
     const effectiveTitle = typeof patch.title === 'string' ? patch.title : existing.title;
     const assigneeChanged =
       patch.assignedToId !== undefined && patch.assignedToId !== existing.assignedToId;
@@ -565,7 +580,7 @@ export default class DevelopmentUseCase {
     }
 
     if (statusChanged && input.status) {
-      await this.afterStatusChanged(existing, input.status, actor);
+      await this.afterStatusChanged(existing, input.status, actor, columnsMap);
     } else if (assigneeChanged) {
       const nextName = String(patch.assignedToName || '').trim();
       await workNotifications.recordActivityAndNotify({
@@ -578,7 +593,7 @@ export default class DevelopmentUseCase {
         cardCode: existing.devCode,
         cardTitle: effectiveTitle,
         boardLabel: 'Desenvolvimento',
-        listLabel: STATUS_LABELS[effectiveStatus],
+        listLabel: effectiveStatusTitle,
         startedAt: existing.startedAt || existing.createdAt,
         extraRecipientIds: [
           existing.assignedToId,
@@ -601,7 +616,7 @@ export default class DevelopmentUseCase {
         cardCode: existing.devCode,
         cardTitle: effectiveTitle,
         boardLabel: 'Desenvolvimento',
-        listLabel: STATUS_LABELS[effectiveStatus],
+        listLabel: effectiveStatusTitle,
         startedAt: existing.startedAt || existing.createdAt,
         extraRecipientIds: [existing.assignedToId, existing.createdById],
       });
@@ -617,7 +632,8 @@ export default class DevelopmentUseCase {
     toPosition: number,
     actor: DevActor,
   ) {
-    if (!VALID_DEV_STATUSES.includes(toStatus)) {
+    const columnsMap = await this.columns.getMap();
+    if (!toStatus || !columnsMap.has(toStatus)) {
       throw httpError(400, 'Coluna de destino inválida.', 'INVALID_STATUS');
     }
     const repo = getRepository(Development);
@@ -629,13 +645,14 @@ export default class DevelopmentUseCase {
       status: toStatus,
       position: Math.max(0, Math.floor(Number(toPosition) || 0)),
     };
+    const targetIsDone = columnsMap.get(toStatus)?.isDone ?? DONE_DEV_STATUSES.has(toStatus);
     if (toStatus === 'em_progresso' && !existing.startedAt) patch.startedAt = new Date();
-    if (DONE_STATUSES.has(toStatus) && !existing.completedAt) patch.completedAt = new Date();
+    if (targetIsDone && !existing.completedAt) patch.completedAt = new Date();
 
     await repo.update({ id }, patch);
 
     if (statusChanged) {
-      await this.afterStatusChanged(existing, toStatus, actor);
+      await this.afterStatusChanged(existing, toStatus, actor, columnsMap);
     }
 
     socketEmitter.emitToTickets('dev:updated', { developmentId: id, status: toStatus });
@@ -646,10 +663,17 @@ export default class DevelopmentUseCase {
     existing: Development,
     nextStatus: DevelopmentStatus,
     actor: DevActor,
+    columnsMap?: Map<string, { title: string; isDone: boolean }>,
   ) {
+    const map = columnsMap || (await this.columns.getMap());
+    const fromLabel = map.get(existing.status)?.title || DEV_STATUS_LABELS[existing.status] || existing.status;
+    const toLabel = map.get(nextStatus)?.title || DEV_STATUS_LABELS[nextStatus] || nextStatus;
+    const nextIsDone = map.get(nextStatus)?.isDone ?? DONE_DEV_STATUSES.has(nextStatus);
+    const prevIsDone = map.get(existing.status)?.isDone ?? DONE_DEV_STATUSES.has(existing.status);
+
     await this.threads.addSystemEvent(
       existing.threadId,
-      `${actor.username} moveu ${existing.devCode} de "${STATUS_LABELS[existing.status]}" para "${STATUS_LABELS[nextStatus]}".`,
+      `${actor.username} moveu ${existing.devCode} de "${fromLabel}" para "${toLabel}".`,
       actor,
     );
 
@@ -659,29 +683,29 @@ export default class DevelopmentUseCase {
       actionType: 'status_changed',
       actorId: actor.userId,
       actorName: actor.username,
-      message: `Movido para a lista ${STATUS_LABELS[nextStatus]}`,
+      message: `Movido para a lista ${toLabel}`,
       cardCode: existing.devCode,
       cardTitle: existing.title,
       boardLabel: 'Desenvolvimento',
-      listLabel: STATUS_LABELS[nextStatus],
+      listLabel: toLabel,
       startedAt: existing.startedAt || existing.createdAt,
       metadata: {
         fromStatus: existing.status,
         toStatus: nextStatus,
-        fromLabel: STATUS_LABELS[existing.status],
-        toLabel: STATUS_LABELS[nextStatus],
+        fromLabel,
+        toLabel,
       },
       extraRecipientIds: [existing.assignedToId, existing.createdById],
     });
 
     // Sincroniza solicitações vinculadas quando a demanda entra/sai de produção
     const db = getPool();
-    if (DONE_STATUSES.has(nextStatus)) {
+    if (nextIsDone) {
       await db.query(
         `UPDATE dev_requests SET status = 'concluida' WHERE development_id = $1::uuid AND status = 'aprovada'`,
         [existing.id],
       );
-    } else if (DONE_STATUSES.has(existing.status)) {
+    } else if (prevIsDone) {
       await db.query(
         `UPDATE dev_requests SET status = 'aprovada' WHERE development_id = $1::uuid AND status = 'concluida'`,
         [existing.id],

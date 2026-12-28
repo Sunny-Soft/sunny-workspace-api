@@ -1,10 +1,13 @@
 import { getPool } from '@raymondfox/lite-orm';
 import logger from '../../logger';
 import { deleteKbStorageObjectSafe } from '../../utils/kb.util';
+import { inboundMessagePipeline } from '../channels/inbound-message.pipeline';
 import { syncCompaniesFromChamados } from '../chamados-companies.service';
 import { workNotifications } from '../work-notifications.service';
 
 const log = logger.scope('Scheduler');
+const DEPARTMENT_REMINDER_MS = 2 * 60 * 1000;
+const DEPARTMENT_AUTOCLOSE_MS = 5 * 60 * 1000;
 
 class WorkspaceSchedulerService {
   private timers: Array<ReturnType<typeof setInterval>> = [];
@@ -40,14 +43,24 @@ class WorkspaceSchedulerService {
     chamadosTimer.unref();
     this.timers.push(chamadosTimer);
 
+    // 4. Triagem de setor sem escolha: lembrete em 2 min e encerramento automático em 5 min (a cada 30s)
+    const unassignedTimer = setInterval(() => {
+      void this.sweepUnassignedDepartmentTickets();
+    }, 30 * 1000);
+    unassignedTimer.unref();
+    this.timers.push(unassignedTimer);
+
     // Executa varredura leve inicial 45s após o boot (sem atrasar inicialização)
     const initial = setTimeout(() => {
       void this.sweepOverdueTasks();
       void this.cleanupOrphansAndSessions();
+      void this.sweepUnassignedDepartmentTickets();
     }, 45_000);
     initial.unref();
 
-    log.info('Workspace Scheduler iniciado (tarefas vencidas 30m · limpeza órfãos 6h · sync Chamados 24h).');
+    log.info(
+      'Workspace Scheduler iniciado (triagem setor 30s · tarefas vencidas 30m · limpeza órfãos 6h · sync Chamados 24h).',
+    );
   }
 
   stop(): void {
@@ -167,6 +180,97 @@ class WorkspaceSchedulerService {
       );
     } catch (err: any) {
       log.warn(`Falha no sync diário Chamados: ${err?.message || String(err)}`);
+    }
+  }
+
+  /**
+   * Monitora atendimentos que chegaram sem setor selecionado (department = 'Aguardando'):
+   * - Após 2 minutos sem selecionar o setor -> reenvia pergunta + menu de setores.
+   * - Após 5 minutos sem selecionar o setor -> encerra automaticamente com mensagem padrão.
+   */
+  async sweepUnassignedDepartmentTickets(): Promise<{ reminded: number; closed: number }> {
+    let reminded = 0;
+    let closed = 0;
+    try {
+      const db = getPool();
+      const res = await db.query<{
+        id: string;
+        channelId: string;
+        openedAt: Date;
+        unassignedDepartmentNotifiedAt: Date | null;
+        lastInboundAt: Date | null;
+      }>(
+        `SELECT
+           t.id,
+           t.channel_id AS "channelId",
+           t.opened_at AS "openedAt",
+           t.unassigned_department_notified_at AS "unassignedDepartmentNotifiedAt",
+           (
+             SELECT MAX(m.timestamp)
+             FROM messages m
+             WHERE m.ticket_id = t.id
+               AND m.direction = 'inbound'
+               AND m.deleted = FALSE
+           ) AS "lastInboundAt"
+         FROM tickets t
+         INNER JOIN channels ch ON ch.id = t.channel_id AND ch.is_active = TRUE
+         WHERE t.status = 'Aguardando'
+           AND t.is_hibernated = FALSE
+           AND t.accepted_by_id IS NULL
+           AND (t.department_id IS NULL OR LOWER(COALESCE(t.department, '')) IN ('', 'aguardando'))
+           AND EXISTS (
+             SELECT 1
+             FROM bot_menu_options bmo
+             WHERE bmo.is_enabled = TRUE
+               AND (bmo.channel_id = t.channel_id OR bmo.channel_id IS NULL)
+           )`,
+      );
+
+      const nowMs = Date.now();
+
+      for (const row of res.rows) {
+        const refDate = row.lastInboundAt || row.openedAt;
+        const refMs = refDate ? new Date(refDate).getTime() : 0;
+        if (!refMs || Number.isNaN(refMs)) continue;
+
+        const elapsedMs = Math.max(0, nowMs - refMs);
+
+        if (elapsedMs >= DEPARTMENT_AUTOCLOSE_MS) {
+          const didClose = await inboundMessagePipeline.autoCloseUnassignedDepartmentTicket(row.id);
+          if (didClose) closed += 1;
+          continue;
+        }
+
+        if (elapsedMs >= DEPARTMENT_REMINDER_MS && !row.unassignedDepartmentNotifiedAt) {
+          const claim = await db.query<{ id: string }>(
+            `UPDATE tickets
+             SET unassigned_department_notified_at = NOW()
+             WHERE id = $1::uuid
+               AND unassigned_department_notified_at IS NULL
+               AND status = 'Aguardando'
+               AND accepted_by_id IS NULL
+               AND (department_id IS NULL OR LOWER(COALESCE(department, '')) IN ('', 'aguardando'))
+             RETURNING id`,
+            [row.id],
+          );
+
+          if (claim.rows.length > 0) {
+            const didRemind = await inboundMessagePipeline
+              .sendUnassignedDepartmentReminder(row.id)
+              .catch(() => false);
+            if (didRemind) reminded += 1;
+          }
+        }
+      }
+
+      this.lastRuns['unassignedDepartmentSweep'] = new Date().toISOString();
+      if (reminded > 0 || closed > 0) {
+        log.info(`Triagem sem setor: ${reminded} lembrete(s) de 2m enviado(s), ${closed} encerrado(s) por timeout de 5m.`);
+      }
+      return { reminded, closed };
+    } catch (err: any) {
+      log.warn(`Falha na varredura de tickets sem setor: ${err?.message || String(err)}`);
+      return { reminded, closed };
     }
   }
 }

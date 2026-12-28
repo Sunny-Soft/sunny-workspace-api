@@ -28,7 +28,7 @@ export const DONE_DEV_STATUSES = new Set<DevelopmentStatus>([
   'entregas_versoes',
 ]);
 
-export const DEV_STATUS_LABELS: Record<DevelopmentStatus, string> = {
+export const DEV_STATUS_LABELS: Record<string, string> = {
   backlog: 'Backlog',
   backlog_refinado: 'Backlog Refinado',
   em_progresso: 'Em progresso - Ongoing',

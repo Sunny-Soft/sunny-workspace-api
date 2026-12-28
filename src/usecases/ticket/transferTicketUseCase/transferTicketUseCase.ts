@@ -1,5 +1,5 @@
 import { getRepository } from '@raymondfox/lite-orm';
-import { Department, Message, Ticket, User } from '../../../entities';
+import { Client, Company, Department, Message, Ticket, User } from '../../../entities';
 import { socketEmitter } from '../../../services/realtime/socket-emitter.service';
 import { httpError } from '../../../utils/http-error.util';
 import { TicketActor } from '../ticket.helpers';
@@ -83,15 +83,39 @@ export default class TransferTicketUseCase {
     });
 
     const result = updated || ticket;
+    const [client, company] = await Promise.all([
+      getRepository(Client).findById(result.clientId).catch(() => null),
+      result.companyId ? getRepository(Company).findById(result.companyId).catch(() => null) : Promise.resolve(null),
+    ]);
+    const enrichedTicket = { ...result, client: client || undefined, company };
+
     socketEmitter.emitToTickets('ticket:transferred', {
       ticketId: result.id,
-      ticket: result,
+      ticket: enrichedTicket,
       transferMessage,
       fromDepartment: previousDepartment,
       toDepartment: targetDepartmentName,
       targetUserId,
       targetUserName,
     });
+
+    const notifyPayload = {
+      id: `transfer:${transferMessage.id}`,
+      reason: 'transferred' as const,
+      ticketId: result.id,
+      channelId: result.channelId,
+      ticket: enrichedTicket,
+      client,
+      message: transferMessage,
+    };
+
+    if (targetUserId) {
+      if (targetUserId !== actor.userId) {
+        socketEmitter.emitToUser(targetUserId, 'ticket:notify', notifyPayload);
+      }
+    } else if (targetDepartmentName && targetDepartmentName.toLowerCase() !== 'aguardando') {
+      socketEmitter.emitToDepartment(targetDepartmentName, 'ticket:notify', notifyPayload);
+    }
 
     return { ticket: result, transferMessage };
   }

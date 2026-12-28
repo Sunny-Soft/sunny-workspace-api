@@ -69,6 +69,7 @@ export default class SummarizeConversationUseCase {
 
     const isTaskMode = mode === 'task';
     const isDevRequestMode = mode === 'dev-request';
+    const isClosureMode = mode === 'closure';
     const isJsonMode = isTaskMode || isDevRequestMode;
 
     const systems = isDevRequestMode
@@ -80,7 +81,9 @@ export default class SummarizeConversationUseCase {
       ? 'Você é um analista de produto/sistemas especializado em transformar atendimentos de suporte em solicitações técnicas claras de desenvolvimento (bug ou melhoria). Responda SEMPRE em JSON válido.'
       : isTaskMode
         ? 'Você é um assistente técnico especializado em transformar conversas de suporte em tarefas claras e objetivas para a equipe. Responda SEMPRE em JSON válido.'
-        : 'Você é um assistente especializado em resumir conversas de atendimento ao cliente de forma clara, objetiva e estruturada em português.';
+        : isClosureMode
+          ? 'Você é um assistente de suporte técnico especializado em redigir observações concisas para encerramento de chamados em português. Retorne apenas texto puro, sem markdown e sem emojis.'
+          : 'Você é um assistente especializado em resumir conversas de atendimento ao cliente de forma clara, objetiva e estruturada em português.';
 
     const userPrompt = isDevRequestMode
       ? `Analise a conversa abaixo e transforme-a em uma Solicitação de Desenvolvimento.
@@ -111,7 +114,17 @@ Responda APENAS um JSON válido no formato:
   "suggestedTitle": "Título curto e objetivo da tarefa (máximo 80 caracteres)",
   "summary": "Descrição clara da tarefa com problema relatado, contexto importante e próximos passos (máximo 150 palavras, sem markdown)"
 }`
-        : `Você é um assistente especializado em resumir conversas de atendimento ao cliente.
+        : isClosureMode
+          ? `Resuma o atendimento abaixo em um parágrafo curto (2 a 4 frases, máximo 90 palavras) para preencher o campo de Observações no encerramento do chamado.
+
+CONVERSA:
+${conversationContext}
+
+INSTRUÇÕES:
+- Descreva objetivamente o que o cliente precisou e o que foi feito ou orientado durante o atendimento.
+- NÃO inclua títulos, marcadores, emojis, markdown, motivo, atividade ou status de resolução.
+- Escreva apenas o texto final pronto para salvar nas observações.`
+          : `Você é um assistente especializado em resumir conversas de atendimento ao cliente.
 
 CONVERSA:
 ${conversationContext}

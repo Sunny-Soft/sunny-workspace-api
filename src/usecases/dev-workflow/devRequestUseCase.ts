@@ -15,6 +15,7 @@ import {
 import { socketEmitter } from '../../services/realtime/socket-emitter.service';
 import { httpError } from '../../utils/http-error.util';
 import { isUuid } from '../releases/systemUseCase';
+import DevKanbanColumnUseCase from './devKanbanColumnUseCase';
 import DevThreadUseCase, { DevActor } from './devThreadUseCase';
 
 const VALID_TYPES: DevItemType[] = ['bug', 'improvement', 'legislative'];
@@ -25,6 +26,13 @@ const VALID_REQ_STATUSES: DevRequestStatus[] = [
   'aguardando_cliente',
   'aprovada',
   'recusada',
+  'concluida',
+];
+const OPEN_REQ_STATUSES: DevRequestStatus[] = ['nova', 'em_analise'];
+const TREATED_REQ_STATUSES: DevRequestStatus[] = [
+  'aprovada',
+  'recusada',
+  'aguardando_cliente',
   'concluida',
 ];
 
@@ -42,6 +50,7 @@ export async function nextDevCode(): Promise<string> {
 
 export default class DevRequestUseCase {
   private readonly threads = new DevThreadUseCase();
+  private readonly columns = new DevKanbanColumnUseCase();
 
   async list(filters?: {
     status?: string;
@@ -55,9 +64,27 @@ export default class DevRequestUseCase {
     const params: unknown[] = [];
     const where: string[] = [];
 
-    if (filters?.status && VALID_REQ_STATUSES.includes(filters.status as DevRequestStatus)) {
-      params.push(filters.status);
-      where.push(`dr.status = $${params.length}`);
+    if (filters?.status) {
+      const normalized = filters.status.trim().toLowerCase();
+      if (normalized === 'abertas') {
+        params.push(OPEN_REQ_STATUSES);
+        where.push(`dr.status = ANY($${params.length}::text[])`);
+      } else if (normalized === 'tratadas') {
+        params.push(TREATED_REQ_STATUSES);
+        where.push(`dr.status = ANY($${params.length}::text[])`);
+      } else if (normalized.includes(',')) {
+        const list = normalized
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => VALID_REQ_STATUSES.includes(s as DevRequestStatus));
+        if (list.length > 0) {
+          params.push(list);
+          where.push(`dr.status = ANY($${params.length}::text[])`);
+        }
+      } else if (VALID_REQ_STATUSES.includes(normalized as DevRequestStatus)) {
+        params.push(normalized);
+        where.push(`dr.status = $${params.length}`);
+      }
     }
     if (filters?.type && VALID_TYPES.includes(filters.type as DevItemType)) {
       params.push(filters.type);
@@ -114,6 +141,8 @@ export default class DevRequestUseCase {
            dr.development_id AS "developmentId",
            d.dev_code AS "developmentCode",
            d.status AS "developmentStatus",
+           kc.title AS "developmentStatusTitle",
+           kc.accent AS "developmentStatusAccent",
            d.title AS "developmentTitle",
            rp.package_number AS "targetPackageNumber",
            rp.title AS "targetPackageTitle",
@@ -134,6 +163,7 @@ export default class DevRequestUseCase {
          LEFT JOIN tickets t ON t.id = dr.ticket_id
          LEFT JOIN clients cl ON cl.id = dr.client_id
          LEFT JOIN developments d ON d.id = dr.development_id
+         LEFT JOIN dev_kanban_columns kc ON kc.id = d.status
          LEFT JOIN release_packages rp ON rp.id = d.target_package_id
          ${whereSql}
          ORDER BY
@@ -153,8 +183,16 @@ export default class DevRequestUseCase {
       aprovada: 0,
       recusada: 0,
       concluida: 0,
+      abertas: 0,
+      tratadas: 0,
     };
     for (const r of countsRes.rows) counts[r.status] = r.count;
+    counts.abertas = (counts.nova || 0) + (counts.em_analise || 0);
+    counts.tratadas =
+      (counts.aprovada || 0) +
+      (counts.recusada || 0) +
+      (counts.aguardando_cliente || 0) +
+      (counts.concluida || 0);
 
     return { items: rowsRes.rows, counts };
   }
@@ -190,6 +228,8 @@ export default class DevRequestUseCase {
          dr.development_id AS "developmentId",
          d.dev_code AS "developmentCode",
          d.status AS "developmentStatus",
+         kc.title AS "developmentStatusTitle",
+         kc.accent AS "developmentStatusAccent",
          d.title AS "developmentTitle",
          rp.package_number AS "targetPackageNumber",
          rp.title AS "targetPackageTitle",
@@ -202,6 +242,7 @@ export default class DevRequestUseCase {
        LEFT JOIN tickets t ON t.id = dr.ticket_id
        LEFT JOIN clients cl ON cl.id = dr.client_id
        LEFT JOIN developments d ON d.id = dr.development_id
+       LEFT JOIN dev_kanban_columns kc ON kc.id = d.status
        LEFT JOIN release_packages rp ON rp.id = d.target_package_id
        WHERE dr.id = $1::uuid
        LIMIT 1`,
@@ -439,16 +480,18 @@ export default class DevRequestUseCase {
       const existingDev = await devRepo.findById(input.developmentId);
       if (!existingDev) throw httpError(404, 'Demanda de destino não encontrada.', 'DEV_NOT_FOUND');
 
+      const columnsMap = await this.columns.getMap();
+      const existingIsDone = columnsMap.get(existingDev.status)?.isDone ?? (
+        existingDev.status === 'em_producao' ||
+        existingDev.status === 'conferido' ||
+        existingDev.status === 'entregas_versoes'
+      );
+
       await this.threads.mergeThreadInto(request.threadId, existingDev.threadId, request.id);
       await reqRepo.update(
         { id: request.id },
         {
-          status:
-            existingDev.status === 'em_producao' ||
-            existingDev.status === 'conferido' ||
-            existingDev.status === 'entregas_versoes'
-              ? 'concluida'
-              : 'aprovada',
+          status: existingIsDone ? 'concluida' : 'aprovada',
           developmentId: existingDev.id,
           threadId: existingDev.threadId,
           rejectionReason: '',
@@ -468,7 +511,13 @@ export default class DevRequestUseCase {
       const assignee =
         assigneeId && isUuid(assigneeId) ? await getRepository(User).findById(assigneeId) : null;
 
-      const status: DevelopmentStatus = input.targetStatus || 'backlog';
+      const columnsMap = await this.columns.getMap();
+      const defaultColId = await this.columns.getDefaultColumnId();
+      const status: DevelopmentStatus =
+        input.targetStatus && columnsMap.has(input.targetStatus)
+          ? input.targetStatus
+          : defaultColId;
+      const targetIsDone = columnsMap.get(status)?.isDone ?? false;
       const maxPosRes = await getPool().query<{ maxPos: number }>(
         `SELECT COALESCE(MAX(position), -1)::int AS "maxPos" FROM developments WHERE status = $1`,
         [status],
@@ -498,15 +547,15 @@ export default class DevRequestUseCase {
         branchName: '',
         prUrl: '',
         dueDate: null,
-        startedAt: null,
-        completedAt: null,
+        startedAt: status === 'em_progresso' ? new Date() : null,
+        completedAt: targetIsDone ? new Date() : null,
         labels: [],
       });
 
       await reqRepo.update(
         { id: request.id },
         {
-          status: 'aprovada',
+          status: targetIsDone ? 'concluida' : 'aprovada',
           developmentId: dev.id,
           rejectionReason: '',
         },

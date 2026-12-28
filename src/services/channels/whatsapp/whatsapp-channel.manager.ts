@@ -23,8 +23,9 @@ import makeWASocket, {
   WASocket,
 } from 'baileys';
 import pino from 'pino';
-import { Channel, RawMessage } from '../../../entities';
+import { Channel, Client, RawMessage } from '../../../entities';
 import { env } from '../../../config/env';
+import { uploadObject } from '../../../infra/storage';
 import logger from '../../../logger';
 import { socketEmitter } from '../../realtime/socket-emitter.service';
 import {
@@ -140,6 +141,8 @@ function shouldIgnoreJid(jid?: string | null): boolean {
 class WhatsAppChannelManager implements ChannelAdapter {
   public readonly type = 'whatsapp' as const;
   private readonly instances = new Map<string, ChannelInstance>();
+  private readonly avatarSyncCache = new Map<string, number>();
+  private readonly avatarSyncInFlight = new Set<string>();
   private cachedVersion: [number, number, number] | undefined;
   private watchdogTimer: NodeJS.Timeout | null = null;
 
@@ -610,7 +613,7 @@ class WhatsAppChannelManager implements ChannelAdapter {
     const rawSerialized = JSON.parse(JSON.stringify(msg, BufferJSON.replacer)) as Record<string, unknown>;
     const tsSeconds = Number(msg.messageTimestamp || Math.floor(Date.now() / 1000));
 
-    await inboundMessagePipeline.process({
+    const processed = await inboundMessagePipeline.process({
       channelId: instance.channelId,
       conversationKey,
       providerMessageId: keyId,
@@ -640,6 +643,15 @@ class WhatsAppChannelManager implements ChannelAdapter {
       rawPayload: rawSerialized,
       isBackfill,
     });
+
+    if (processed?.client) {
+      const candidates = [remoteJid, phone ? toWaJid(phone) : null, lid].filter(
+        (v): v is string => Boolean(v),
+      );
+      void this.syncClientProfilePicture(instance.channelId, processed.client, candidates).catch(
+        () => undefined,
+      );
+    }
   }
 
   private async handleMessageUpdate(instance: ChannelInstance, item: any): Promise<void> {
@@ -832,6 +844,119 @@ class WhatsAppChannelManager implements ChannelAdapter {
 
     if (!Buffer.isBuffer(downloaded)) return null;
     return { buffer: downloaded };
+  }
+
+  getConnectedChannelIds(): string[] {
+    const ids: string[] = [];
+    for (const [id, inst] of this.instances.entries()) {
+      if (inst.sock && inst.state.status === 'connected') {
+        ids.push(id);
+      }
+    }
+    return ids;
+  }
+
+  /**
+   * Obtém a foto de perfil do contato via Baileys (tentando alta resolução 'image' e fallback 'preview'),
+   * baixa a imagem e armazena no RustFS/S3 para evitar expiração das URLs temporárias do WhatsApp.
+   */
+  async syncClientProfilePicture(
+    channelId: string,
+    client: Pick<Client, 'id' | 'phone' | 'lid' | 'avatarStorageKey' | 'profilePicUrl'>,
+    extraJids: string[] = [],
+    force = false,
+  ): Promise<string | null> {
+    const instance = this.instances.get(channelId);
+    if (!instance?.sock || instance.state.status !== 'connected') return null;
+
+    const now = Date.now();
+    const cachedUntil = this.avatarSyncCache.get(client.id) || 0;
+    if (!force && cachedUntil > now) {
+      return client.profilePicUrl || null;
+    }
+    if (this.avatarSyncInFlight.has(client.id)) {
+      return client.profilePicUrl || null;
+    }
+
+    this.avatarSyncInFlight.add(client.id);
+    try {
+      const candidateSet = new Set<string>();
+      for (const jid of extraJids) {
+        if (jid?.trim()) candidateSet.add(toWaJid(jid));
+      }
+      if (client.phone) candidateSet.add(toWaJid(client.phone));
+      if (client.lid) candidateSet.add(toWaJid(client.lid));
+
+      let remotePicUrl: string | undefined;
+      for (const jid of candidateSet) {
+        try {
+          remotePicUrl = await instance.sock.profilePictureUrl(jid, 'image', 10_000);
+          if (remotePicUrl) break;
+        } catch {
+          try {
+            remotePicUrl = await instance.sock.profilePictureUrl(jid, 'preview', 10_000);
+            if (remotePicUrl) break;
+          } catch {
+            // Contato sem foto ou privacidade restrita para este JID
+          }
+        }
+      }
+
+      if (!remotePicUrl) {
+        this.avatarSyncCache.set(client.id, now + 30 * 60_000);
+        return null;
+      }
+
+      let finalUrl = remotePicUrl;
+      let avatarStorageKey = client.avatarStorageKey || null;
+
+      if (env.storage.enabled) {
+        try {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 10_000);
+          const response = await fetch(remotePicUrl, { signal: controller.signal }).finally(() =>
+            clearTimeout(timeout),
+          );
+
+          if (response.ok) {
+            const arrayBuffer = await response.arrayBuffer();
+            const buffer = Buffer.from(arrayBuffer);
+            if (buffer.length > 0) {
+              const contentType = response.headers.get('content-type') || 'image/jpeg';
+              const storageKey = `avatars/clients/${client.id}.jpg`;
+              await uploadObject({
+                key: storageKey,
+                body: buffer,
+                contentType,
+              });
+              avatarStorageKey = storageKey;
+              finalUrl = `/api/clients/${client.id}/avatar?v=${now}`;
+            }
+          }
+        } catch (err: any) {
+          log.warn(`Falha ao baixar/armazenar foto de perfil do cliente ${client.id}: ${err?.message}`);
+        }
+      }
+
+      await getRepository(Client).update(
+        { id: client.id },
+        {
+          profilePicUrl: finalUrl,
+          ...(avatarStorageKey ? { avatarStorageKey } : {}),
+        },
+      );
+
+      this.avatarSyncCache.set(client.id, now + 6 * 60 * 60_000);
+
+      socketEmitter.emitToTickets('client:avatar-updated', {
+        clientId: client.id,
+        profilePicUrl: finalUrl,
+      });
+
+      return finalUrl;
+    } finally {
+      this.avatarSyncInFlight.delete(client.id);
+    }
   }
 }
 

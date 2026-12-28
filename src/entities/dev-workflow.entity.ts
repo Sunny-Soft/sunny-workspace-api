@@ -11,17 +11,7 @@ export type DevRequestStatus =
   | 'aprovada'
   | 'recusada'
   | 'concluida';
-export type DevelopmentStatus =
-  | 'backlog'
-  | 'backlog_refinado'
-  | 'em_progresso'
-  | 'pausado'
-  | 'a_testar'
-  | 'em_teste'
-  | 'a_liberar'
-  | 'em_producao'
-  | 'conferido'
-  | 'entregas_versoes';
+export type DevelopmentStatus = string;
 export type DevRelationType = 'blocks' | 'relates_to' | 'duplicates';
 export type DevCommentType = 'comment' | 'system';
 

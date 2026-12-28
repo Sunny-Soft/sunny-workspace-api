@@ -6,6 +6,7 @@ import { httpError } from '../../utils/http-error.util';
 
 const BOT_DEFAULTS: Record<string, { label: string; description: string; content: string }> = {
   welcome: { label: 'Boas-vindas', description: 'Primeira resposta ao contato.', content: 'Olá *{{nome|cliente}}*, seja bem-vindo à Sunny Soft!\n\n{{menu}}' },
+  departmentReminder: { label: 'Lembrete de setor (2 min)', description: 'Enviada após 2 minutos se o cliente ainda não selecionou o setor.', content: 'Olá *{{nome|cliente}}*, com qual setor você gostaria de falar? Por favor, escolha uma das opções abaixo:\n\n{{menu}}' },
   invalidOption: { label: 'Opção inválida', description: 'Resposta para opção fora do menu.', content: 'Não reconhecemos essa opção. Por favor, escolha uma opção do menu:\n\n{{menu}}' },
   financialInvoiceLink: { label: 'Link de faturas', description: 'Resposta de acesso a faturas.', content: 'Acesse suas faturas em https://faturas.sunnysoft.com.br/invoices/{{cnpj}}' },
   closure: { label: 'Encerramento', description: 'Mensagem enviada ao encerrar atendimento.', content: 'Seu atendimento foi encerrado por {{atendente}}. Se precisar, envie uma nova mensagem.' },

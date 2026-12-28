@@ -9,6 +9,7 @@
     "start": "node dist/index.js",
     "migrate": "tsx src/scripts/run-migrations.ts",
     "seed:admin": "tsx src/scripts/seed-admin.ts",
+    "migrate:all": "tsx src/scripts/migrate-from-mongo.ts",
     "migrate-mongo": "tsx src/scripts/migrate-from-mongo.ts",
     "migrate-internal-chat": "tsx src/scripts/migrate-internal-chat.ts",
     "import-legacy-kb": "tsx src/scripts/import-legacy-kb.ts",
