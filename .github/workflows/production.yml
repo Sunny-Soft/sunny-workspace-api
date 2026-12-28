@@ -85,10 +85,10 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GHCR_PAT || secrets.GITHUB_TOKEN }}
           DEPLOY_DIR: ${{ vars.DEPLOY_DIR || '~/sunny-workspace-api' }}
         with:
-          host: ${{ secrets.SSH_HOST || vars.SSH_HOST }}
+          host: ${{ secrets.PROD_SSH_HOST || vars.PROD_SSH_HOST }}
           username: ${{ secrets.SSH_USER || vars.SSH_USER }}
           port: ${{ secrets.SSH_PORT || vars.SSH_PORT || 22 }}
-          key: ${{ secrets.SSH_PRIVATE_KEY || secrets.SSH_KEY }}
+          key: ${{ secrets.PROD_SSH_PRIVATE_KEY || secrets.PROD_SSH_KEY }}
           envs: API_IMAGE,GHCR_USER,GHCR_TOKEN,DEPLOY_DIR
           script: |
             set -euo pipefail
