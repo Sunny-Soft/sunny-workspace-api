@@ -39,7 +39,7 @@ services:
       PGHOST: ${PGHOST:-host.docker.internal}
       PGPORT: ${PGPORT:-5434}
       PGUSER: ${PGUSER:-accounthub}
-      PGPASSWORD: ${PGPASSWORD :?Defina PGPASSWORD no .env}
+      PGPASSWORD: ${PGPASSWORD:?Defina PGPASSWORD no .env}
       PGDATABASE: ${PGDATABASE:-sunny_workspace}
       PGSSL: ${PGSSL:-false}
       PG_POOL_MAX: ${PG_POOL_MAX:-20}
