@@ -120,7 +120,7 @@ jobs:
             PGHOST=${{ secrets.PGHOST || vars.PGHOST || 'host.docker.internal' }}
             PGPORT=${{ secrets.PGPORT || vars.PGPORT || '5434' }}
             PGUSER=${{ secrets.PGUSER || vars.PGUSER || 'accounthub' }}
-            PGPASSWORD=${{ secrets.PGPASSWORD || vars.PGPASSWORD }}
+            PGPASSWORD=${{ secrets.PROD_PGPASSWORD || vars.PROD_PGPASSWORD }}
             PGDATABASE=${{ secrets.PGDATABASE || vars.PGDATABASE || 'sunny_workspace' }}
             PGSSL=${{ secrets.PGSSL || vars.PGSSL || 'false' }}
             PG_POOL_MAX=${{ secrets.PG_POOL_MAX || vars.PG_POOL_MAX || '20' }}
