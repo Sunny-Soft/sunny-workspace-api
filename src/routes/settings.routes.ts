@@ -13,9 +13,14 @@ router.use(authMiddleware);
 
 router.get('/closures', controller.listClosures.bind(controller));
 router.post('/closures', requestValidator({ [Segments.BODY]: Joi.object({ reason: Joi.string().trim().min(1).max(255).required(), activities: Joi.array().items(Joi.string().trim().min(1).max(255)).default([]) }) }), controller.createClosure.bind(controller));
-router.put('/closures/:id', requestValidator({ [Segments.PARAMS]: Joi.object({ id: Joi.string().uuid().required() }), [Segments.BODY]: Joi.object({ reason: Joi.string().trim().min(1).max(255).required(), activities: Joi.array().items(Joi.string().trim().min(1).max(255)).min(1).required() }) }), controller.updateClosure.bind(controller));
+router.put('/closures/:id', requestValidator({ [Segments.PARAMS]: Joi.object({ id: Joi.string().uuid().required() }), [Segments.BODY]: Joi.object({ reason: Joi.string().trim().min(1).max(255).required(), activities: Joi.array().items(Joi.string().trim().min(1).max(255)) }) }), controller.updateClosure.bind(controller));
 router.delete('/closures/:id', requestValidator(idParams('id')), controller.deleteClosure.bind(controller));
 router.delete('/closures/:id/activities/:activityId', requestValidator({ [Segments.PARAMS]: Joi.object({ id: Joi.string().uuid().required(), activityId: Joi.string().uuid().required() }) }), controller.deleteClosureActivity.bind(controller));
+
+router.get('/close-activities', controller.listCloseActivities.bind(controller));
+router.post('/close-activities', requestValidator({ [Segments.BODY]: Joi.object({ activity: Joi.string().trim().min(1).max(255).required() }) }), controller.createCloseActivity.bind(controller));
+router.put('/close-activities/:id', requestValidator({ [Segments.PARAMS]: Joi.object({ id: Joi.string().uuid().required() }), [Segments.BODY]: Joi.object({ activity: Joi.string().trim().min(1).max(255).required() }) }), controller.updateCloseActivity.bind(controller));
+router.delete('/close-activities/:id', requestValidator(idParams('id')), controller.deleteCloseActivity.bind(controller));
 
 router.get('/business-hours', controller.getBusinessHours.bind(controller));
 router.put('/business-hours', requestValidator({ [Segments.BODY]: Joi.object({

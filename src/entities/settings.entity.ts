@@ -86,6 +86,24 @@ export class CloseReasonActivity {
   closeReason?: CloseReason;
 }
 
+@table('close_activities')
+export class CloseActivity {
+  @field({ primaryKey: true, generated: true })
+  id!: string;
+
+  @field({ unique: true })
+  activity!: string;
+
+  @field()
+  isActive!: boolean;
+
+  @field({ type: FieldType.TIMESTAMP, generated: true })
+  createdAt!: Date;
+
+  @field({ type: FieldType.TIMESTAMP, generated: true })
+  updatedAt!: Date;
+}
+
 @table('business_hours')
 export class BusinessHours {
   @field({ primaryKey: true, generated: true })

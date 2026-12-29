@@ -1,7 +1,7 @@
 import { getDatabase, getRepository } from '@raymondfox/lite-orm';
 import { NextFunction, Response } from 'express';
 import { AuthenticatedRequest } from '../../middleware/auth.middleware';
-import { BusinessHours, BotMenuOption, BotMessage, CloseReason, CloseReasonActivity, QuickReply } from '../../entities';
+import { BusinessHours, BotMenuOption, BotMessage, CloseActivity, CloseReason, CloseReasonActivity, QuickReply } from '../../entities';
 import { httpError } from '../../utils/http-error.util';
 
 const BOT_DEFAULTS: Record<string, { label: string; description: string; content: string }> = {
@@ -59,7 +59,12 @@ export class WorkspaceSettingsController {
   async createClosure(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     try {
       const result = await getDatabase().transaction(async (_client, tx) => {
-        const reason = await tx.getRepository(CloseReason).insert({ reason: req.body.reason.trim(), isActive: true });
+        const reasonRepo = tx.getRepository(CloseReason);
+        const name = String(req.body.reason || '').trim();
+        const existing = await reasonRepo.findOne({ filters: { reason: name } });
+        const reason = existing
+          ? ((await reasonRepo.update({ id: existing.id }, { isActive: true }))[0] || { ...existing, isActive: true })
+          : await reasonRepo.insert({ reason: name, isActive: true });
         const activities: string[] = [...new Set<string>((req.body.activities || []).map((item: string) => item.trim()).filter(Boolean))];
         const rows = [];
         for (const activity of activities) rows.push(await tx.getRepository(CloseReasonActivity).insert({ closeReasonId: reason.id, activity }));
@@ -76,11 +81,16 @@ export class WorkspaceSettingsController {
         const current = await reasonRepo.findById(String(req.params.id));
         if (!current) throw httpError(404, 'Motivo de encerramento não encontrado.', 'CLOSE_REASON_NOT_FOUND');
         const [reason] = await reasonRepo.update({ id: current.id }, { reason: req.body.reason.trim() });
-        await activityRepo.delete({ closeReasonId: current.id });
-        const activities = [];
-        const activityNames: string[] = [...new Set<string>((req.body.activities || []).map((item: string) => item.trim()).filter(Boolean))];
-        for (const activity of activityNames) {
-          activities.push(await activityRepo.insert({ closeReasonId: current.id, activity }));
+        let activities: CloseReasonActivity[];
+        if (Array.isArray(req.body.activities)) {
+          await activityRepo.delete({ closeReasonId: current.id });
+          activities = [];
+          const activityNames: string[] = [...new Set<string>(req.body.activities.map((item: string) => item.trim()).filter(Boolean))];
+          for (const activity of activityNames) {
+            activities.push(await activityRepo.insert({ closeReasonId: current.id, activity }));
+          }
+        } else {
+          activities = await activityRepo.find({ filters: { closeReasonId: current.id }, sort: { activity: 'asc' } });
         }
         return { ...(reason || current), activities };
       });
@@ -95,6 +105,62 @@ export class WorkspaceSettingsController {
       const activity = await getRepository(CloseReasonActivity).findById(String(req.params.activityId));
       if (!activity || activity.closeReasonId !== String(req.params.id)) throw httpError(404, 'Atividade não encontrada.', 'CLOSE_ACTIVITY_NOT_FOUND');
       await getRepository(CloseReasonActivity).delete({ id: activity.id });
+      res.json({ deleted: true });
+    } catch (e) { next(e); }
+  }
+
+  async listCloseActivities(_req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      const repo = getRepository(CloseActivity);
+      let items = await repo.find({ filters: { isActive: true }, sort: { activity: 'asc' } });
+      if (items.length === 0) {
+        const legacy = await getRepository(CloseReasonActivity).find({ sort: { activity: 'asc' } });
+        const uniqueNames = [...new Set(legacy.map((row) => row.activity?.trim()).filter((v): v is string => Boolean(v)))];
+        if (uniqueNames.length > 0) {
+          for (const name of uniqueNames) {
+            const exists = await repo.findOne({ filters: { activity: name } });
+            if (!exists) {
+              await repo.insert({ activity: name, isActive: true });
+            }
+          }
+          items = await repo.find({ filters: { isActive: true }, sort: { activity: 'asc' } });
+        }
+      }
+      res.json(items);
+    } catch (e) { next(e); }
+  }
+  async createCloseActivity(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      const repo = getRepository(CloseActivity);
+      const name = String(req.body.activity || '').trim();
+      const existing = await repo.findOne({ filters: { activity: name } });
+      if (existing) {
+        if (existing.isActive) {
+          throw httpError(409, 'Já existe uma atividade de encerramento com este nome.', 'CLOSE_ACTIVITY_DUPLICATE');
+        }
+        const [reactivated] = await repo.update({ id: existing.id }, { isActive: true });
+        res.status(201).json(reactivated || { ...existing, isActive: true });
+        return;
+      }
+      const created = await repo.insert({ activity: name, isActive: true });
+      res.status(201).json(created);
+    } catch (e) { next(e); }
+  }
+  async updateCloseActivity(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      const repo = getRepository(CloseActivity);
+      const current = await repo.findById(String(req.params.id));
+      if (!current || !current.isActive) {
+        throw httpError(404, 'Atividade de encerramento não encontrada.', 'CLOSE_ACTIVITY_NOT_FOUND');
+      }
+      const name = String(req.body.activity || '').trim();
+      const [updated] = await repo.update({ id: current.id }, { activity: name });
+      res.json(updated || { ...current, activity: name });
+    } catch (e) { next(e); }
+  }
+  async deleteCloseActivity(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      await getRepository(CloseActivity).update({ id: String(req.params.id) }, { isActive: false });
       res.json({ deleted: true });
     } catch (e) { next(e); }
   }
