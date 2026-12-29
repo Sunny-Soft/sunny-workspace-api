@@ -119,7 +119,7 @@ jobs:
             SCHEDULER_ENABLED=${{ secrets.SCHEDULER_ENABLED || vars.SCHEDULER_ENABLED || 'true' }}
             PGHOST=${{ secrets.PGHOST || vars.PGHOST || 'host.docker.internal' }}
             PGPORT=${{ secrets.PGPORT || vars.PGPORT || '5434' }}
-            PGUSER=${{ secrets.PGUSER || vars.PGUSER || 'accounthub' }}
+            PGUSER=${{ secrets.PGUSER || vars.PGUSER || 'postgres' }}
             PGPASSWORD=${{ secrets.PROD_PGPASSWORD || vars.PROD_PGPASSWORD }}
             PGDATABASE=${{ secrets.PGDATABASE || vars.PGDATABASE || 'sunny_workspace' }}
             PGSSL=${{ secrets.PGSSL || vars.PGSSL || 'false' }}
