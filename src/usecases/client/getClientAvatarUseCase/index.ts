@@ -65,14 +65,26 @@ class GetClientAvatarController {
         return;
       }
 
-      if (client.profilePicUrl && /^https?:\/\//i.test(client.profilePicUrl)) {
-        const response = await fetch(client.profilePicUrl);
-        if (response.ok) {
-          const bytes = Buffer.from(await response.arrayBuffer());
-          res.setHeader('Content-Type', response.headers.get('content-type') || 'image/jpeg');
-          res.setHeader('Cache-Control', 'private, max-age=1800');
-          res.status(200).end(bytes);
-          return;
+      if (
+        client.profilePicUrl &&
+        /^https?:\/\//i.test(client.profilePicUrl) &&
+        !/\/public\/clients\/.+\/profile-picture/i.test(client.profilePicUrl)
+      ) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 5_000);
+        try {
+          const response = await fetch(client.profilePicUrl, { signal: controller.signal });
+          if (response.ok) {
+            const bytes = Buffer.from(await response.arrayBuffer());
+            res.setHeader('Content-Type', response.headers.get('content-type') || 'image/jpeg');
+            res.setHeader('Cache-Control', 'private, max-age=1800');
+            res.status(200).end(bytes);
+            return;
+          }
+        } catch {
+          // URL externa expirada ou indisponível
+        } finally {
+          clearTimeout(timeout);
         }
       }
 

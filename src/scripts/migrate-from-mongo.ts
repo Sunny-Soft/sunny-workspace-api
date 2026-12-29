@@ -5,6 +5,7 @@ import { connectDatabase, disconnectDatabase, executeMigrations } from '../infra
 import logger from '../logger';
 import { syncCompaniesFromChamados } from '../services/chamados-companies.service';
 import { migrateInternalChats } from './migrate-internal-chat';
+import { isLegacyDeadAvatarUrl, migrateLegacyStorage } from './migrate-legacy-storage';
 
 const log = logger.scope('MongoETL');
 
@@ -95,7 +96,11 @@ function parseCliFlags() {
   const skipChamados = args.includes('--skip-chamados');
   const delayArg = args.find((a) => a.startsWith('--batch-delay='));
   const batchDelayMs = delayArg ? Math.max(0, Number(delayArg.split('=')[1]) || 0) : 25;
-  return { onlyLive, onlyClosed, skipChamados, batchDelayMs };
+  const storageArg = args.find((a) => a.startsWith('--storage-dir='));
+  const storageDir = storageArg
+    ? storageArg.slice('--storage-dir='.length).trim()
+    : (process.env.LEGACY_STORAGE_DIR || '').trim();
+  return { onlyLive, onlyClosed, skipChamados, batchDelayMs, storageDir };
 }
 
 async function main() {
@@ -788,6 +793,9 @@ async function main() {
         const phone = normalizeString(c.phone);
         if (!phone) continue;
 
+        const rawProfilePic = sanitizeText(c.profilePicUrl, '');
+        const safeProfilePic = isLegacyDeadAvatarUrl(rawProfilePic) ? '' : rawProfilePic;
+
         const res = await pool.query(
           `
           INSERT INTO clients (legacy_mongo_id, phone, lid, name, pushname, profile_pic_url, name_manually_updated)
@@ -805,7 +813,7 @@ async function main() {
             normalizeString(c.lid),
             sanitizeText(c.name, ''),
             sanitizeText(c.pushname, ''),
-            sanitizeText(c.profilePicUrl, ''),
+            safeProfilePic,
             Boolean(c.nameManuallyUpdated),
           ],
         );
@@ -1569,6 +1577,11 @@ async function main() {
       }
       await flushRawBatch();
       log.success(`raw_messages migradas: ${migratedRawMessages}/${totalRawMessages}`);
+    }
+
+    if (flags.storageDir) {
+      log.info(`Iniciando migração complementar de storage físico (${flags.storageDir})...`);
+      await migrateLegacyStorage(pool, { storageDir: flags.storageDir });
     }
 
     const totalSec = ((Date.now() - totalStartedAt) / 1000).toFixed(1);

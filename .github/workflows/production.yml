@@ -130,12 +130,12 @@ jobs:
             WHATSAPP_AUTO_CONNECT=${{ secrets.WHATSAPP_AUTO_CONNECT || vars.WHATSAPP_AUTO_CONNECT || 'false' }}
             BAILEYS_LOG_LEVEL=${{ secrets.BAILEYS_LOG_LEVEL || vars.BAILEYS_LOG_LEVEL || 'warn' }}
             STORAGE_ENABLED=${{ secrets.STORAGE_ENABLED || vars.STORAGE_ENABLED || 'true' }}
-            S3_ENDPOINT=${{ secrets.PROD_S3_ENDPOINT || vars.PROD_S3_ENDPOINT || 'http://rustfs:9000' }}
+            S3_ENDPOINT=${{ secrets.PROD_S3_ENDPOINT || vars.PROD_S3_ENDPOINT || '' }}
             S3_REGION=${{ secrets.PROD_S3_REGION || vars.PROD_S3_REGION || 'us-east-1' }}
             S3_BUCKET=${{ secrets.PROD_S3_BUCKET || vars.PROD_S3_BUCKET || 'sunny-workspace' }}
             S3_ACCESS_KEY=${{ secrets.PROD_S3_ACCESS_KEY || vars.PROD_S3_ACCESS_KEY }}
             S3_SECRET_KEY=${{ secrets.PROD_S3_SECRET_KEY || vars.PROD_S3_SECRET_KEY }}
-            S3_FORCE_PATH_STYLE=${{ secrets.S3_FORCE_PATH_STYLE || vars.S3_FORCE_PATH_STYLE || 'true' }}
+            S3_FORCE_PATH_STYLE=${{ secrets.PROD_S3_FORCE_PATH_STYLE || vars.PROD_S3_FORCE_PATH_STYLE || secrets.S3_FORCE_PATH_STYLE || vars.S3_FORCE_PATH_STYLE || '' }}
             CHAMADOS_CLIENTS_API_URL=${{ secrets.CHAMADOS_CLIENTS_API_URL || vars.CHAMADOS_CLIENTS_API_URL || 'https://chamados.sunnysoft.com.br/methods/client/get' }}
             MONGO_URI=${{ secrets.MONGO_URI || vars.MONGO_URI }}
             AI_PROVIDER_URL=${{ secrets.AI_PROVIDER_URL || vars.AI_PROVIDER_URL || 'https://api.openai.com/v1' }}

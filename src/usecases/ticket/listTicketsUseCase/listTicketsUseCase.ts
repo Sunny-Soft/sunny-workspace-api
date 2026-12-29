@@ -269,22 +269,37 @@ export default class ListTicketsUseCase {
       return (Number.isNaN(tsB) ? 0 : tsB) - (Number.isNaN(tsA) ? 0 : tsA);
     });
 
-    // Dispara sincronização em background de fotos do WhatsApp para clientes ainda sem avatar
+    // Dispara sincronização em background de fotos do WhatsApp para clientes sem avatar gerenciado no S3
+    const connectedChannelIds = whatsappChannelManager.getConnectedChannelIds();
+    const connectedChannelSet = new Set(connectedChannelIds);
+    const fallbackChannelId = connectedChannelIds[0] || null;
     const syncedClients = new Set<string>();
     for (const item of items as any[]) {
       const client = item.client;
+      if (!client?.id) continue;
+
+      if (client.avatarStorageKey && (!client.profilePicUrl || !client.profilePicUrl.startsWith('/api/clients/'))) {
+        client.profilePicUrl = `/api/clients/${client.id}/avatar`;
+      }
+
+      const hasManagedAvatar =
+        Boolean(client.avatarStorageKey) ||
+        Boolean(client.profilePicUrl && client.profilePicUrl.startsWith('/api/clients/'));
+      const syncChannelId =
+        item.channelId && connectedChannelSet.has(item.channelId)
+          ? item.channelId
+          : fallbackChannelId;
+
       if (
         item.channel?.type === 'whatsapp' &&
-        item.channelId &&
-        client?.id &&
-        !client.profilePicUrl &&
-        !client.avatarStorageKey &&
+        syncChannelId &&
+        !hasManagedAvatar &&
         (client.phone || client.lid) &&
         !syncedClients.has(client.id)
       ) {
         syncedClients.add(client.id);
         void whatsappChannelManager
-          .syncClientProfilePicture(item.channelId, client)
+          .syncClientProfilePicture(syncChannelId, client)
           .catch(() => undefined);
       }
     }

@@ -7,15 +7,42 @@ const parseBoolean = (value: string | undefined, fallback: boolean): boolean => 
   return ['true', '1', 'yes', 'on'].includes(value.trim().toLowerCase());
 };
 
+const parseOptionalBoolean = (value: string | undefined): boolean | undefined => {
+  if (value === undefined || value.trim() === '') return undefined;
+  return ['true', '1', 'yes', 'on'].includes(value.trim().toLowerCase());
+};
+
 const parseNumber = (value: string | undefined, fallback: number): number => {
   if (!value) return fallback;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
 };
 
+const isProduction = process.env.NODE_ENV === 'production';
+
+const resolveStorageEndpoint = (): string => {
+  const raw = process.env.S3_ENDPOINT?.trim();
+  if (raw) return raw;
+  // Em produção, S3_ENDPOINT vazio permite usar o endpoint nativo do AWS S3 pela região.
+  if (isProduction) return '';
+  return process.env.S3_ENDPOINT === undefined ? 'http://localhost:9000' : '';
+};
+
+const resolvedStorageEndpoint = resolveStorageEndpoint();
+
+const resolveForcePathStyle = (): boolean => {
+  const explicit = parseOptionalBoolean(process.env.S3_FORCE_PATH_STYLE);
+  if (explicit !== undefined) return explicit;
+  // AWS S3 nativo usa virtual-hosted style (false); endpoints customizados S3-compatíveis usam path-style (true).
+  if (!resolvedStorageEndpoint || /\.amazonaws\.com(\/|$)/i.test(resolvedStorageEndpoint)) {
+    return false;
+  }
+  return true;
+};
+
 export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
-  isProduction: process.env.NODE_ENV === 'production',
+  isProduction,
   port: parseNumber(process.env.PORT, 3031),
   apiUrl: process.env.API_URL || 'http://localhost:3031',
   corsOrigin: process.env.CORS_ORIGIN || '*',
@@ -55,12 +82,12 @@ export const env = {
 
   storage: {
     enabled: parseBoolean(process.env.STORAGE_ENABLED, true),
-    endpoint: process.env.S3_ENDPOINT || 'http://localhost:9000',
+    endpoint: resolvedStorageEndpoint,
     region: process.env.S3_REGION || 'us-east-1',
     bucket: process.env.S3_BUCKET || 'sunny-workspace',
-    accessKeyId: process.env.S3_ACCESS_KEY || 'rustfsadmin',
-    secretAccessKey: process.env.S3_SECRET_KEY || 'rustfsadmin',
-    forcePathStyle: parseBoolean(process.env.S3_FORCE_PATH_STYLE, true),
+    accessKeyId: process.env.S3_ACCESS_KEY ?? (isProduction ? '' : 'rustfsadmin'),
+    secretAccessKey: process.env.S3_SECRET_KEY ?? (isProduction ? '' : 'rustfsadmin'),
+    forcePathStyle: resolveForcePathStyle(),
   },
 
   mongo: {

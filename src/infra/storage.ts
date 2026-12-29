@@ -39,14 +39,17 @@ export async function ensureStorageBucket(): Promise<void> {
   }
 
   const client = getStorageClient();
+  const targetLabel = env.storage.endpoint
+    ? `${env.storage.endpoint} (region: ${env.storage.region}, pathStyle: ${env.storage.forcePathStyle})`
+    : `AWS S3 (region: ${env.storage.region}, pathStyle: ${env.storage.forcePathStyle})`;
   try {
     await client.send(new HeadBucketCommand({ Bucket: env.storage.bucket }));
-    log.success(`Bucket "${env.storage.bucket}" disponível em ${env.storage.endpoint}`);
+    log.success(`Bucket "${env.storage.bucket}" disponível em ${targetLabel}`);
   } catch (error: any) {
     const statusCode = error?.$metadata?.httpStatusCode;
     if (statusCode === 404 || error?.name === 'NotFound' || error?.name === 'NoSuchBucket') {
       await client.send(new CreateBucketCommand({ Bucket: env.storage.bucket }));
-      log.success(`Bucket "${env.storage.bucket}" criado automaticamente`);
+      log.success(`Bucket "${env.storage.bucket}" criado automaticamente em ${targetLabel}`);
       return;
     }
     throw error;

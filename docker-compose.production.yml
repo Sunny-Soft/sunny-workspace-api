@@ -1,32 +1,14 @@
-# Sunny Workspace API — Produção na VPS da API do Chat (~/sunny-workspace-api/docker-compose.yml)
+# Sunny Workspace API — Produção na VPS da API do Chat (~/sunny-workspace-api/docker-compose.production.yml)
 #
 # - Mapeia o host em 127.0.0.1:3032 -> 3031 (não conflita com sunnychat-api em :3031)
 # - Reutiliza o PostgreSQL 17-alpine já rodando na VPS na porta 5434 (via host.docker.internal)
 #   Antes do primeiro deploy, crie o banco no Postgres existente:
 #     CREATE DATABASE sunny_workspace;
-# - Inclui RustFS interno (sem portas expostas na internet) para mídias, áudios e pacotes ZIP
+# - Em produção usa Object Storage S3 externo configurado via PROD_S3_* no GitHub Actions
 services:
-  rustfs:
-    image: rustfs/rustfs:latest
-    container_name: sunny-workspace-rustfs
-    environment:
-      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-workspacesadmin}
-      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-workspacesadmin}
-      RUSTFS_CONSOLE_ENABLE: "false"
-      TZ: America/Sao_Paulo
-    volumes:
-      - sunny_workspace_rustfs_data:/data
-    command: ["/data"]
-    networks:
-      - sunny-workspace-prod-net
-    restart: unless-stopped
-
   api:
     image: ${API_IMAGE:-ghcr.io/sunny-soft/sunny-workspace-api:latest}
     container_name: sunny-workspace-api
-    depends_on:
-      rustfs:
-        condition: service_started
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
@@ -49,12 +31,12 @@ services:
       WHATSAPP_AUTO_CONNECT: ${WHATSAPP_AUTO_CONNECT:-false}
       BAILEYS_LOG_LEVEL: ${BAILEYS_LOG_LEVEL:-warn}
       STORAGE_ENABLED: ${STORAGE_ENABLED:-true}
-      S3_ENDPOINT: ${S3_ENDPOINT:-http://rustfs:9000}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
       S3_REGION: ${S3_REGION:-us-east-1}
       S3_BUCKET: ${S3_BUCKET:-sunny-workspace}
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-workspacesadmin}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:-workspacesadmin}
-      S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-}
       CHAMADOS_CLIENTS_API_URL: ${CHAMADOS_CLIENTS_API_URL:-https://chamados.sunnysoft.com.br/methods/client/get}
       MONGO_URI: ${MONGO_URI:-}
       AI_PROVIDER_URL: ${AI_PROVIDER_URL:-https://api.openai.com/v1}
@@ -68,9 +50,6 @@ services:
     networks:
       - sunny-workspace-prod-net
     restart: unless-stopped
-
-volumes:
-  sunny_workspace_rustfs_data:
 
 networks:
   sunny-workspace-prod-net:
