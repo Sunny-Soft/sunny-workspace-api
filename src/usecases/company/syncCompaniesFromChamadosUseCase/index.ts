@@ -6,14 +6,19 @@ import { syncCompaniesFromChamados } from '../../../services/chamados-companies.
 export const syncCompaniesFromChamadosSchema = {
   [Segments.BODY]: Joi.object({
     importMissing: Joi.boolean().default(false),
-  }).default({ importMissing: false }),
+    overwriteTechnicalSheet: Joi.boolean().default(false),
+  }).default({ importMissing: false, overwriteTechnicalSheet: false }),
 };
 
 const syncCompaniesFromChamadosController = {
   async handle(req: Request, res: Response, next: NextFunction) {
     try {
       const importMissing = Boolean(req.body?.importMissing);
-      const summary = await syncCompaniesFromChamados({ importMissing });
+      const overwriteTechnicalSheet = Boolean(req.body?.overwriteTechnicalSheet);
+      const summary = await syncCompaniesFromChamados({
+        importMissing,
+        overwriteTechnicalSheet,
+      });
       res.status(200).json(summary);
     } catch (error) {
       next(error);

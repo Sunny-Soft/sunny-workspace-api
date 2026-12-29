@@ -22,8 +22,10 @@ export interface SyncCompaniesFromChamadosResult {
   updated: number;
   cnpjFilled: number;
   technicalSheetFilled: number;
+  technicalSheetOverwritten: number;
   imported: number;
   unmatchedExisting: number;
+  dryRun: boolean;
 }
 
 function cleanString(value: unknown): string | null {
@@ -66,20 +68,67 @@ function normalizeNameKey(name: string | null | undefined): string | null {
   return normalized.length >= 3 ? normalized : null;
 }
 
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  aacute: 'á',
+  Aacute: 'Á',
+  agrave: 'à',
+  Agrave: 'À',
+  acirc: 'â',
+  Acirc: 'Â',
+  atilde: 'ã',
+  Atilde: 'Ã',
+  eacute: 'é',
+  Eacute: 'É',
+  ecirc: 'ê',
+  Ecirc: 'Ê',
+  iacute: 'í',
+  Iacute: 'Í',
+  oacute: 'ó',
+  Oacute: 'Ó',
+  ocirc: 'ô',
+  Ocirc: 'Ô',
+  otilde: 'õ',
+  Otilde: 'Õ',
+  uacute: 'ú',
+  Uacute: 'Ú',
+  ccedil: 'ç',
+  Ccedil: 'Ç',
+  ordm: 'º',
+  ordf: 'ª',
+  ndash: '–',
+  mdash: '—',
+  bull: '•',
+};
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => {
+      const codePoint = Number.parseInt(hex, 16);
+      return Number.isFinite(codePoint) ? String.fromCodePoint(codePoint) : '';
+    })
+    .replace(/&#(\d+);/g, (_, dec: string) => {
+      const codePoint = Number.parseInt(dec, 10);
+      return Number.isFinite(codePoint) ? String.fromCodePoint(codePoint) : '';
+    })
+    .replace(/&([a-z]+);/gi, (match, name: string) => NAMED_HTML_ENTITIES[name] ?? NAMED_HTML_ENTITIES[name.toLowerCase()] ?? match);
+}
+
 export function htmlToPlainText(html: unknown): string | null {
   const raw = cleanString(html);
   if (!raw) return null;
-  const text = raw
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
-    .replace(/<li[^>]*>/gi, '• ')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
+  const text = decodeHtmlEntities(
+    raw
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
+      .replace(/<li[^>]*>/gi, '• ')
+      .replace(/<[^>]+>/g, ''),
+  )
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
@@ -157,15 +206,20 @@ export async function fetchChamadosCompanies(): Promise<{
 
 export async function syncCompaniesFromChamados(options?: {
   importMissing?: boolean;
+  overwriteTechnicalSheet?: boolean;
+  dryRun?: boolean;
   pool?: Pool;
 }): Promise<SyncCompaniesFromChamadosResult> {
   const pool = options?.pool || getPool();
   const importMissing = Boolean(options?.importMissing);
+  const overwriteTechnicalSheet = Boolean(options?.overwriteTechnicalSheet);
+  const dryRun = Boolean(options?.dryRun);
 
   const { rawCount, records } = await fetchChamadosCompanies();
 
   const byExactCode = new Map<string, ChamadosCompanyRecord>();
   const byNumericCode = new Map<string, ChamadosCompanyRecord>();
+  const byCnpjBuckets = new Map<string, ChamadosCompanyRecord[]>();
   const byNameBuckets = new Map<string, ChamadosCompanyRecord[]>();
 
   for (const rec of records) {
@@ -173,6 +227,13 @@ export async function syncCompaniesFromChamados(options?: {
     const numKey = stripLeadingZeros(rec.code);
     if (!byNumericCode.has(numKey) || (!byNumericCode.get(numKey)!.cnpj && rec.cnpj)) {
       byNumericCode.set(numKey, rec);
+    }
+
+    const cnpjDigits = rec.cnpj ? rec.cnpj.replace(/\D/g, '') : '';
+    if (cnpjDigits.length === 11 || cnpjDigits.length === 14) {
+      const cnpjBucket = byCnpjBuckets.get(cnpjDigits) || [];
+      cnpjBucket.push(rec);
+      byCnpjBuckets.set(cnpjDigits, cnpjBucket);
     }
 
     const keys = new Set<string>();
@@ -212,6 +273,7 @@ export async function syncCompaniesFromChamados(options?: {
   let updated = 0;
   let cnpjFilled = 0;
   let technicalSheetFilled = 0;
+  let technicalSheetOverwritten = 0;
   let unmatchedExisting = 0;
   const matchedChamadosCodes = new Set<string>();
   const syncedAt = new Date().toISOString();
@@ -222,6 +284,16 @@ export async function syncCompaniesFromChamados(options?: {
 
     if (rowCode) {
       record = byExactCode.get(rowCode) || byNumericCode.get(stripLeadingZeros(rowCode));
+    }
+
+    if (!record && row.cnpj) {
+      const rowCnpjDigits = row.cnpj.replace(/\D/g, '');
+      if (rowCnpjDigits.length === 11 || rowCnpjDigits.length === 14) {
+        const cnpjBucket = byCnpjBuckets.get(rowCnpjDigits);
+        if (cnpjBucket && cnpjBucket.length === 1) {
+          record = cnpjBucket[0];
+        }
+      }
     }
 
     if (!record) {
@@ -249,8 +321,13 @@ export async function syncCompaniesFromChamados(options?: {
     const nextTradeName = record.tradeName || row.trade_name || null;
     const nextName = record.name || row.name;
     const nextAddress = record.address || row.address || null;
+    const currentSheet = cleanString(row.technical_sheet);
     const nextTechnicalSheet =
-      cleanString(row.technical_sheet) ? row.technical_sheet : record.technicalSheet || null;
+      overwriteTechnicalSheet && record.technicalSheet
+        ? record.technicalSheet
+        : currentSheet
+          ? row.technical_sheet
+          : record.technicalSheet || null;
 
     let nextCode = row.code;
     if (!nextCode && !usedCodes.has(record.code)) {
@@ -260,7 +337,8 @@ export async function syncCompaniesFromChamados(options?: {
     }
 
     const hadCnpj = Boolean(cleanString(row.cnpj));
-    const hadSheet = Boolean(cleanString(row.technical_sheet));
+    const hadSheet = Boolean(currentSheet);
+    const sheetChanged = nextTechnicalSheet !== row.technical_sheet;
 
     const changed =
       nextCode !== row.code ||
@@ -268,7 +346,7 @@ export async function syncCompaniesFromChamados(options?: {
       nextTradeName !== row.trade_name ||
       nextCnpj !== row.cnpj ||
       nextAddress !== row.address ||
-      nextTechnicalSheet !== row.technical_sheet;
+      sheetChanged;
 
     const currentExt =
       row.external_system_data && typeof row.external_system_data === 'object'
@@ -285,35 +363,40 @@ export async function syncCompaniesFromChamados(options?: {
     };
 
     if (changed || !currentExt['chamados']) {
-      await pool.query(
-        `
-        UPDATE companies
-        SET
-          code = $2,
-          name = $3,
-          trade_name = $4,
-          cnpj = $5,
-          address = $6,
-          technical_sheet = $7,
-          external_system_data = $8::jsonb,
-          updated_at = NOW()
-        WHERE id = $1
-        `,
-        [
-          row.id,
-          nextCode,
-          nextName,
-          nextTradeName,
-          nextCnpj,
-          nextAddress,
-          nextTechnicalSheet,
-          JSON.stringify(nextExt),
-        ],
-      );
+      if (!dryRun) {
+        await pool.query(
+          `
+          UPDATE companies
+          SET
+            code = $2,
+            name = $3,
+            trade_name = $4,
+            cnpj = $5,
+            address = $6,
+            technical_sheet = $7,
+            technical_sheet_updated_at = CASE WHEN $9::boolean THEN NOW() ELSE technical_sheet_updated_at END,
+            external_system_data = $8::jsonb,
+            updated_at = NOW()
+          WHERE id = $1
+          `,
+          [
+            row.id,
+            nextCode,
+            nextName,
+            nextTradeName,
+            nextCnpj,
+            nextAddress,
+            nextTechnicalSheet,
+            JSON.stringify(nextExt),
+            sheetChanged && Boolean(nextTechnicalSheet),
+          ],
+        );
+      }
 
       if (changed) updated += 1;
       if (!hadCnpj && Boolean(nextCnpj)) cnpjFilled += 1;
       if (!hadSheet && Boolean(nextTechnicalSheet)) technicalSheetFilled += 1;
+      if (hadSheet && sheetChanged && Boolean(nextTechnicalSheet)) technicalSheetOverwritten += 1;
     }
   }
 
@@ -325,10 +408,18 @@ export async function syncCompaniesFromChamados(options?: {
       if (usedCodes.has(rec.code) || usedCodes.has(stripLeadingZeros(rec.code))) continue;
 
       const resolvedName = rec.name || rec.tradeName || `Empresa ${rec.code}`;
+      if (dryRun) {
+        imported += 1;
+        if (rec.technicalSheet) technicalSheetFilled += 1;
+        usedCodes.add(rec.code);
+        usedCodes.add(stripLeadingZeros(rec.code));
+        continue;
+      }
+
       const insertRes = await pool.query(
         `
-        INSERT INTO companies (code, name, trade_name, cnpj, address, technical_sheet, external_system_data, is_active)
-        VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, TRUE)
+        INSERT INTO companies (code, name, trade_name, cnpj, address, technical_sheet, technical_sheet_updated_at, external_system_data, is_active)
+        VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 IS NOT NULL THEN NOW() ELSE NULL END, $7::jsonb, TRUE)
         ON CONFLICT (code) DO NOTHING
         RETURNING id
         `,
@@ -352,6 +443,7 @@ export async function syncCompaniesFromChamados(options?: {
 
       if ((insertRes.rowCount ?? 0) > 0) {
         imported += 1;
+        if (rec.technicalSheet) technicalSheetFilled += 1;
         usedCodes.add(rec.code);
         usedCodes.add(stripLeadingZeros(rec.code));
       }
@@ -366,7 +458,9 @@ export async function syncCompaniesFromChamados(options?: {
     updated,
     cnpjFilled,
     technicalSheetFilled,
+    technicalSheetOverwritten,
     imported,
     unmatchedExisting,
+    dryRun,
   };
 }
