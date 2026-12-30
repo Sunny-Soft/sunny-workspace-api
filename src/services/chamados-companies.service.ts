@@ -520,7 +520,7 @@ export async function syncCompaniesFromChamados(options?: {
       const insertRes = await pool.query(
         `
         INSERT INTO companies (code, name, trade_name, cnpj, address, technical_sheet, technical_sheet_updated_at, external_system_data, is_active)
-        VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 IS NOT NULL THEN NOW() ELSE NULL END, $7::jsonb, TRUE)
+        VALUES ($1, $2, $3, $4, $5, $6::text, CASE WHEN $6::text IS NOT NULL THEN NOW() ELSE NULL END, $7::jsonb, TRUE)
         ON CONFLICT (code) DO NOTHING
         RETURNING id
         `,
