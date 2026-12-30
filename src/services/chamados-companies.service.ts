@@ -1,7 +1,15 @@
 import { Pool } from 'pg';
 import { getPool } from '@raymondfox/lite-orm';
+import {
+  attachFirebird,
+  detachFirebird,
+  getFirebirdConfigFromEnv,
+  queryFirebird,
+} from '../infra/firebird';
 
 const DEFAULT_CHAMADOS_CLIENTS_URL = 'https://chamados.sunnysoft.com.br/methods/client/get';
+
+export type ChamadosSyncSource = 'auto' | 'firebird' | 'api';
 
 export interface ChamadosCompanyRecord {
   code: string;
@@ -15,6 +23,7 @@ export interface ChamadosCompanyRecord {
 }
 
 export interface SyncCompaniesFromChamadosResult {
+  source: 'firebird' | 'api';
   fetchedFromChamados: number;
   uniqueChamados: number;
   totalInDatabase: number;
@@ -204,18 +213,110 @@ export async function fetchChamadosCompanies(): Promise<{
   }
 }
 
+export async function fetchFirebirdCompanies(): Promise<{
+  rawCount: number;
+  records: ChamadosCompanyRecord[];
+}> {
+  const fbConfig = getFirebirdConfigFromEnv();
+  if (!fbConfig) {
+    throw new Error(
+      'Credenciais Firebird não configuradas. Defina FIREBIRD_HOST, FIREBIRD_DATABASE, FIREBIRD_USER e FIREBIRD_PASSWORD.',
+    );
+  }
+
+  const db = await attachFirebird(fbConfig);
+  try {
+    const rows = await queryFirebird<{
+      CODPESSOA: number | string;
+      CODEXTERNO: number | string | null;
+      NOMERAZAO: string | null;
+      APELIDOFANTASIA: string | null;
+      CPFCNPJ: string | null;
+      ATIVO: string | null;
+      FICHATECNICA: string | null;
+    }>(
+      db,
+      `SELECT
+         CODPESSOA,
+         CODEXTERNO,
+         NOMERAZAO,
+         APELIDOFANTASIA,
+         CPFCNPJ,
+         ATIVO,
+         FICHATECNICA
+       FROM PESSOAS
+       WHERE CLIENTE = 'S'
+       ORDER BY CODPESSOA`,
+    );
+
+    const byCode = new Map<string, ChamadosCompanyRecord>();
+
+    for (const row of rows) {
+      const code = normalizeCodeKey(cleanString(row.CODPESSOA));
+      if (!code) continue;
+
+      const parsed: ChamadosCompanyRecord = {
+        code,
+        gecomCode: cleanString(row.CODEXTERNO),
+        tradeName: cleanString(row.APELIDOFANTASIA),
+        address: null,
+        name: cleanString(row.NOMERAZAO),
+        cnpj: normalizeCnpj(row.CPFCNPJ),
+        isActive: cleanString(row.ATIVO)?.toUpperCase() !== 'N',
+        technicalSheet: htmlToPlainText(row.FICHATECNICA),
+      };
+
+      const existing = byCode.get(code);
+      if (!existing) {
+        byCode.set(code, parsed);
+      } else {
+        byCode.set(code, {
+          code,
+          gecomCode: existing.gecomCode || parsed.gecomCode,
+          tradeName: existing.tradeName || parsed.tradeName,
+          address: existing.address || parsed.address,
+          name: existing.name || parsed.name,
+          cnpj: existing.cnpj || parsed.cnpj,
+          isActive: existing.isActive || parsed.isActive,
+          technicalSheet: existing.technicalSheet || parsed.technicalSheet,
+        });
+      }
+    }
+
+    return {
+      rawCount: rows.length,
+      records: Array.from(byCode.values()),
+    };
+  } finally {
+    await detachFirebird(db);
+  }
+}
+
 export async function syncCompaniesFromChamados(options?: {
   importMissing?: boolean;
   overwriteTechnicalSheet?: boolean;
   dryRun?: boolean;
+  source?: ChamadosSyncSource;
   pool?: Pool;
 }): Promise<SyncCompaniesFromChamadosResult> {
   const pool = options?.pool || getPool();
   const importMissing = Boolean(options?.importMissing);
   const overwriteTechnicalSheet = Boolean(options?.overwriteTechnicalSheet);
   const dryRun = Boolean(options?.dryRun);
+  const requestedSource = options?.source ?? 'auto';
+  const resolvedSource: 'firebird' | 'api' =
+    requestedSource === 'firebird'
+      ? 'firebird'
+      : requestedSource === 'api'
+        ? 'api'
+        : getFirebirdConfigFromEnv()
+          ? 'firebird'
+          : 'api';
 
-  const { rawCount, records } = await fetchChamadosCompanies();
+  const { rawCount, records } =
+    resolvedSource === 'firebird'
+      ? await fetchFirebirdCompanies()
+      : await fetchChamadosCompanies();
 
   const byExactCode = new Map<string, ChamadosCompanyRecord>();
   const byNumericCode = new Map<string, ChamadosCompanyRecord>();
@@ -451,6 +552,7 @@ export async function syncCompaniesFromChamados(options?: {
   }
 
   return {
+    source: resolvedSource,
     fetchedFromChamados: rawCount,
     uniqueChamados: records.length,
     totalInDatabase: existingRes.rows.length + imported,

@@ -13,8 +13,8 @@
     "migrate-mongo": "node -e \"const fs=require('fs'),{execFileSync}=require('child_process');const a=process.argv.slice(1);if(fs.existsSync('src/scripts/migrate-from-mongo.ts')){execFileSync(process.platform==='win32'?'npx.cmd':'npx',['tsx','src/scripts/migrate-from-mongo.ts',...a],{stdio:'inherit'})}else{execFileSync(process.execPath,['dist/scripts/migrate-from-mongo.js',...a],{stdio:'inherit'})}\"",
     "migrate-internal-chat": "node -e \"const fs=require('fs'),{execFileSync}=require('child_process');const a=process.argv.slice(1);if(fs.existsSync('src/scripts/migrate-internal-chat.ts')){execFileSync(process.platform==='win32'?'npx.cmd':'npx',['tsx','src/scripts/migrate-internal-chat.ts',...a],{stdio:'inherit'})}else{execFileSync(process.execPath,['dist/scripts/migrate-internal-chat.js',...a],{stdio:'inherit'})}\"",
     "migrate:storage": "node -e \"const fs=require('fs'),{execFileSync}=require('child_process');const a=process.argv.slice(1);if(fs.existsSync('src/scripts/migrate-legacy-storage.ts')){execFileSync(process.platform==='win32'?'npx.cmd':'npx',['tsx','src/scripts/migrate-legacy-storage.ts',...a],{stdio:'inherit'})}else{execFileSync(process.execPath,['dist/scripts/migrate-legacy-storage.js',...a],{stdio:'inherit'})}\"",
-    "sync:chamados": "node -e \"const fs=require('fs'),{execFileSync}=require('child_process');const a=process.argv.slice(1);if(fs.existsSync('src/scripts/sync-chamados-companies.ts')){execFileSync(process.platform==='win32'?'npx.cmd':'npx',['tsx','src/scripts/sync-chamados-companies.ts',...a],{stdio:'inherit'})}else{execFileSync(process.execPath,['dist/scripts/sync-chamados-companies.js',...a],{stdio:'inherit'})}\" --",
-    "import-legacy-kb": "tsx src/scripts/import-legacy-kb.ts",
+    "sync:chamados": "node -e \"const fs=require('fs'),{execFileSync}=require('child_process');const a=process.argv.slice(1);if(fs.existsSync('src/scripts/sync-chamados-companies.ts')){execFileSync(process.execPath,[require.resolve('tsx/cli'),'src/scripts/sync-chamados-companies.ts',...a],{stdio:'inherit'})}else{execFileSync(process.execPath,['dist/scripts/sync-chamados-companies.js',...a],{stdio:'inherit'})}\" --",
+    "import-legacy-kb": "node -e \"const fs=require('fs'),{execFileSync}=require('child_process');const a=process.argv.slice(1);if(fs.existsSync('src/scripts/import-legacy-kb.ts')){execFileSync(process.execPath,[require.resolve('tsx/cli'),'src/scripts/import-legacy-kb.ts',...a],{stdio:'inherit'})}else{execFileSync(process.execPath,['dist/scripts/import-legacy-kb.js',...a],{stdio:'inherit'})}\" --",
     "test:smoke": "tsx src/scripts/smoke-test.ts"
   },
   "dependencies": {
@@ -37,6 +37,7 @@
     "jsonwebtoken": "^9.0.2",
     "mongodb": "^6.13.0",
     "multer": "^2.5.0",
+    "node-firebird": "^2.28.0",
     "pg": "^8.23.1",
     "pino": "^9.14.0",
     "sanitize-html": "^2.19.0",
