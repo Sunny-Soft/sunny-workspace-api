@@ -4,6 +4,7 @@ import { env } from '../../../config/env';
 import { uploadObject } from '../../../infra/storage';
 import { channelDispatcher } from '../../../services/channels/channel-dispatcher.service';
 import { socketEmitter } from '../../../services/realtime/socket-emitter.service';
+import { ticketSlaNotifier } from '../../../services/ticket-sla-notifier.service';
 import { workNotifications } from '../../../services/work-notifications.service';
 import { httpError } from '../../../utils/http-error.util';
 import { buildMediaStorageKey, inferMessageTypeFromMime, sanitizeFileName } from '../../../utils/media.util';
@@ -221,8 +222,11 @@ export default class SendMessageUseCase {
       created.senderUser = { id: actor.userId, username: actor.username } as User;
     }
 
-    // Atualiza updated_at do ticket para subir na fila
+    // Atualiza updated_at do ticket para subir na fila e reseta níveis SLA quando há resposta humana pública
     await getPool().query(`UPDATE tickets SET updated_at = NOW() WHERE id = $1`, [ticket.id]);
+    if (visibility === 'public') {
+      void ticketSlaNotifier.resetTicketSlaLevels(ticket.id);
+    }
 
     socketEmitter.emitToTickets('message:received', {
       ticketId: ticket.id,

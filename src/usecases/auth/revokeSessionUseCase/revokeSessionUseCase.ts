@@ -1,6 +1,8 @@
 import { getRepository } from '@raymondfox/lite-orm';
 import { UserSession } from '../../../entities';
 import { httpError } from '../../../utils/http-error.util';
+import { sessionCacheService } from '../../../services/realtime/session-cache.service';
+import { socketEmitter } from '../../../services/realtime/socket-emitter.service';
 
 export default class RevokeSessionUseCase {
   async execute(userId: string, sessionId: string) {
@@ -11,6 +13,8 @@ export default class RevokeSessionUseCase {
     }
 
     await repo.update({ id: sessionId }, { revokedAt: new Date() });
+    await sessionCacheService.invalidateSession(sessionId, session.token);
+    socketEmitter.disconnectSession(sessionId, 'SESSION_REVOKED');
     return { message: 'Sessão encerrada com sucesso.' };
   }
 }

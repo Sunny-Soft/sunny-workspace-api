@@ -94,6 +94,29 @@ export const env = {
     uri: process.env.MONGO_URI || '',
   },
 
+  redis: {
+    enabled: parseBoolean(
+      process.env.REDIS_ENABLED,
+      Boolean((process.env.REDIS_URL || process.env.REDIS_HOST || '').trim()),
+    ),
+    url: (process.env.REDIS_URL || '').trim(),
+    host: (process.env.REDIS_HOST || 'localhost').trim(),
+    port: parseNumber(process.env.REDIS_PORT, 6379),
+    password: (process.env.REDIS_PASSWORD || '').trim(),
+    db: parseNumber(process.env.REDIS_DB, 1),
+    keyPrefix: (process.env.REDIS_KEY_PREFIX || 'sunny:ws:').trim(),
+  },
+
+  notifier: {
+    url: (process.env.NOTIFIER_URL || 'https://api.notifier.sunnysoft.com.br').trim().replace(/\/+$/, ''),
+    secret: (process.env.NOTIFIER_SECRET || process.env.NOTIFIER_API_KEY || '').trim(),
+    enabled: parseBoolean(
+      process.env.NOTIFIER_ENABLED,
+      Boolean((process.env.NOTIFIER_SECRET || process.env.NOTIFIER_API_KEY || '').trim()),
+    ),
+    origin: (process.env.NOTIFIER_ORIGIN || 'Sunny Workspace').trim(),
+  },
+
   ai: {
     providerUrl: (
       process.env.AI_PROVIDER_URL ||

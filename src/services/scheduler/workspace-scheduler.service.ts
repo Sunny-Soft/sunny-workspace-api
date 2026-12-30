@@ -3,6 +3,7 @@ import logger from '../../logger';
 import { deleteKbStorageObjectSafe } from '../../utils/kb.util';
 import { inboundMessagePipeline } from '../channels/inbound-message.pipeline';
 import { syncCompaniesFromChamados } from '../chamados-companies.service';
+import { ticketSlaNotifier } from '../ticket-sla-notifier.service';
 import { workNotifications } from '../work-notifications.service';
 
 const log = logger.scope('Scheduler');
@@ -50,16 +51,24 @@ class WorkspaceSchedulerService {
     unassignedTimer.unref();
     this.timers.push(unassignedTimer);
 
+    // 5. Alertas SLA via WhatsApp para tickets sem resposta (template 11 — a cada 60s)
+    const slaTimer = setInterval(() => {
+      void this.sweepUnansweredTicketsSla();
+    }, 60 * 1000);
+    slaTimer.unref();
+    this.timers.push(slaTimer);
+
     // Executa varredura leve inicial 45s após o boot (sem atrasar inicialização)
     const initial = setTimeout(() => {
       void this.sweepOverdueTasks();
       void this.cleanupOrphansAndSessions();
       void this.sweepUnassignedDepartmentTickets();
+      void this.sweepUnansweredTicketsSla();
     }, 45_000);
     initial.unref();
 
     log.info(
-      'Workspace Scheduler iniciado (triagem setor 30s · tarefas vencidas 30m · limpeza órfãos 6h · sync Chamados 24h).',
+      'Workspace Scheduler iniciado (triagem setor 30s · SLA WhatsApp 60s · tarefas vencidas 30m · limpeza órfãos 6h · sync Chamados 24h).',
     );
   }
 
@@ -180,6 +189,15 @@ class WorkspaceSchedulerService {
       );
     } catch (err: any) {
       log.warn(`Falha no sync diário Chamados: ${err?.message || String(err)}`);
+    }
+  }
+
+  async sweepUnansweredTicketsSla(): Promise<void> {
+    try {
+      await ticketSlaNotifier.sweepUnansweredTickets();
+      this.lastRuns['unansweredTicketsSla'] = new Date().toISOString();
+    } catch (err: any) {
+      log.warn(`Falha na varredura SLA de tickets sem resposta: ${err?.message || String(err)}`);
     }
   }
 

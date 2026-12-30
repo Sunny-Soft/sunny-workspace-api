@@ -3,6 +3,7 @@ import { getRepository } from '@raymondfox/lite-orm';
 import { extractBearerToken } from '@sunnysoft/sdk/auth';
 import { User, UserSession } from '../entities';
 import { verifyToken } from '../utils/auth.utils';
+import { sessionCacheService } from '../services/realtime/session-cache.service';
 import logger from '../logger';
 
 const log = logger.scope('AuthMiddleware');
@@ -50,7 +51,7 @@ export async function authMiddleware(
     const userRepo = getRepository(User);
 
     const [session, user] = await Promise.all([
-      sessionRepo.findOne({ filters: { token, userId, revokedAt: null } }),
+      sessionCacheService.resolveActiveSession(token, userId),
       userRepo.findOne({ filters: { id: userId, isActive: true } }),
     ]);
 
@@ -71,10 +72,11 @@ export async function authMiddleware(
     }
 
     // Atualiza atividade da sessão em background com throttle (evita 1 write por request HTTP)
-    const lastActivityMs = session.lastActivity ? new Date(session.lastActivity).getTime() : 0;
-    if (!lastActivityMs || Date.now() - lastActivityMs >= SESSION_ACTIVITY_THROTTLE_MS) {
+    const nowMs = Date.now();
+    if (!session.lastActivityMs || nowMs - session.lastActivityMs >= SESSION_ACTIVITY_THROTTLE_MS) {
+      void sessionCacheService.touchActivity(token, session, nowMs);
       sessionRepo
-        .update({ id: session.id }, { lastActivity: new Date() })
+        .update({ id: session.id }, { lastActivity: new Date(nowMs) })
         .catch((err) => log.warn(`Falha ao atualizar lastActivity da sessão ${session.id}: ${err.message}`));
     }
 
@@ -136,11 +138,10 @@ export async function optionalAuthMiddleware(
     const userId = String(decoded.userId || decoded.sub || decoded.id || '');
     if (!userId) return next();
 
-    const sessionRepo = getRepository(UserSession);
     const userRepo = getRepository(User);
 
     const [session, user] = await Promise.all([
-      sessionRepo.findOne({ filters: { token, userId, revokedAt: null } }),
+      sessionCacheService.resolveActiveSession(token, userId),
       userRepo.findOne({ filters: { id: userId, isActive: true } }),
     ]);
 

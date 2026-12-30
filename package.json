@@ -13,7 +13,7 @@
     "migrate-mongo": "node -e \"const fs=require('fs'),{execFileSync}=require('child_process');const a=process.argv.slice(1);if(fs.existsSync('src/scripts/migrate-from-mongo.ts')){execFileSync(process.platform==='win32'?'npx.cmd':'npx',['tsx','src/scripts/migrate-from-mongo.ts',...a],{stdio:'inherit'})}else{execFileSync(process.execPath,['dist/scripts/migrate-from-mongo.js',...a],{stdio:'inherit'})}\"",
     "migrate-internal-chat": "node -e \"const fs=require('fs'),{execFileSync}=require('child_process');const a=process.argv.slice(1);if(fs.existsSync('src/scripts/migrate-internal-chat.ts')){execFileSync(process.platform==='win32'?'npx.cmd':'npx',['tsx','src/scripts/migrate-internal-chat.ts',...a],{stdio:'inherit'})}else{execFileSync(process.execPath,['dist/scripts/migrate-internal-chat.js',...a],{stdio:'inherit'})}\"",
     "migrate:storage": "node -e \"const fs=require('fs'),{execFileSync}=require('child_process');const a=process.argv.slice(1);if(fs.existsSync('src/scripts/migrate-legacy-storage.ts')){execFileSync(process.platform==='win32'?'npx.cmd':'npx',['tsx','src/scripts/migrate-legacy-storage.ts',...a],{stdio:'inherit'})}else{execFileSync(process.execPath,['dist/scripts/migrate-legacy-storage.js',...a],{stdio:'inherit'})}\"",
-    "sync:chamados": "node -e \"const fs=require('fs'),{execFileSync}=require('child_process');const a=process.argv.slice(1);if(fs.existsSync('src/scripts/sync-chamados-companies.ts')){execFileSync(process.platform==='win32'?'npx.cmd':'npx',['tsx','src/scripts/sync-chamados-companies.ts',...a],{stdio:'inherit'})}else{execFileSync(process.execPath,['dist/scripts/sync-chamados-companies.js',...a],{stdio:'inherit'})}\"",
+    "sync:chamados": "node -e \"const fs=require('fs'),{execFileSync}=require('child_process');const a=process.argv.slice(1);if(fs.existsSync('src/scripts/sync-chamados-companies.ts')){execFileSync(process.platform==='win32'?'npx.cmd':'npx',['tsx','src/scripts/sync-chamados-companies.ts',...a],{stdio:'inherit'})}else{execFileSync(process.execPath,['dist/scripts/sync-chamados-companies.js',...a],{stdio:'inherit'})}\" --",
     "import-legacy-kb": "tsx src/scripts/import-legacy-kb.ts",
     "test:smoke": "tsx src/scripts/smoke-test.ts"
   },
@@ -32,6 +32,7 @@
     "express": "^5.3.0",
     "ffmpeg-static": "^5.3.0",
     "helmet": "^8.1.0",
+    "ioredis": "^5.6.1",
     "joi": "^18.3.2",
     "jsonwebtoken": "^9.0.2",
     "mongodb": "^6.13.0",

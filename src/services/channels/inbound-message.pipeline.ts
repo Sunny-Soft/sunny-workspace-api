@@ -22,7 +22,9 @@ import { env } from '../../config/env';
 import { uploadObject } from '../../infra/storage';
 import logger from '../../logger';
 import { buildMediaStorageKey, sanitizeFileName } from '../../utils/media.util';
-import { socketEmitter } from '../realtime/socket-emitter.service';
+import { isWithinBusinessHours } from '../business-hours.service';
+import { presenceStore, socketEmitter } from '../realtime/socket-emitter.service';
+import { ticketSlaNotifier } from '../ticket-sla-notifier.service';
 import { channelDispatcher } from './channel-dispatcher.service';
 
 const log = logger.scope('InboundPipeline');
@@ -649,7 +651,11 @@ class InboundMessagePipeline {
 
     // Regra c: se já há um responsável no chat, notifica somente ele
     if (ticket.acceptedById) {
-      socketEmitter.emitToUser(ticket.acceptedById, 'ticket:notify', payload);
+      const suppressAlert = presenceStore.isUserViewingTicket(ticket.acceptedById, ticket.id);
+      socketEmitter.emitToUser(ticket.acceptedById, 'ticket:notify', {
+        ...payload,
+        suppressAlert,
+      });
       return;
     }
 
@@ -661,6 +667,18 @@ class InboundMessagePipeline {
 
     // Regra b: setor selecionado (sem responsável) -> notifica apenas usuários desse setor
     socketEmitter.emitToDepartment(dept, 'ticket:notify', payload);
+
+    // Template 10 via WhatsApp (assíncrono / não-bloqueante) ao selecionar setor
+    if (reason === 'department_selected') {
+      void ticketSlaNotifier
+        .notifyNewSectorTicket({
+          ticket,
+          client,
+          company: ticket.company ?? null,
+          trigger: 'department_selected',
+        })
+        .catch(() => undefined);
+    }
   }
 
   private async runBotAutomation(
@@ -981,46 +999,7 @@ class InboundMessagePipeline {
   }
 
   private async isWithinBusinessHours(): Promise<boolean> {
-    const config = await getRepository(BusinessHours).findOne({});
-    if (!config) return true;
-
-    const tz = config.timezone || 'America/Sao_Paulo';
-    const now = new Date();
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: tz,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      weekday: 'short',
-      hour12: false,
-    }).formatToParts(now);
-
-    const getPart = (type: string) => parts.find((p) => p.type === type)?.value || '';
-    const yyyy = getPart('year');
-    const mm = getPart('month');
-    const dd = getPart('day');
-    const hhmm = `${getPart('hour')}:${getPart('minute')}`;
-    const weekdayMap: Record<string, number> = {
-      Sun: 0,
-      Mon: 1,
-      Tue: 2,
-      Wed: 3,
-      Thu: 4,
-      Fri: 5,
-      Sat: 6,
-    };
-    const weekday = weekdayMap[getPart('weekday')] ?? now.getDay();
-
-    const holidays = config.holidays || [];
-    if (holidays.includes(`${mm}-${dd}`) || holidays.includes(`${yyyy}-${mm}-${dd}`)) {
-      return false;
-    }
-
-    const dayRule = (config.days || []).find((d) => d.weekday === weekday);
-    if (!dayRule || !dayRule.isOpen) return false;
-    return hhmm >= dayRule.start && hhmm <= dayRule.end;
+    return isWithinBusinessHours();
   }
 
   async handleMessageStatusUpdate(params: {

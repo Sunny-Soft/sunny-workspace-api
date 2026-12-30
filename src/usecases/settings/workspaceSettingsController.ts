@@ -2,6 +2,7 @@ import { getDatabase, getRepository } from '@raymondfox/lite-orm';
 import { NextFunction, Response } from 'express';
 import { AuthenticatedRequest } from '../../middleware/auth.middleware';
 import { BusinessHours, BotMenuOption, BotMessage, CloseActivity, CloseReason, CloseReasonActivity, QuickReply } from '../../entities';
+import { invalidateBusinessHoursCache } from '../../services/business-hours.service';
 import { httpError } from '../../utils/http-error.util';
 
 const BOT_DEFAULTS: Record<string, { label: string; description: string; content: string }> = {
@@ -177,6 +178,7 @@ export class WorkspaceSettingsController {
       const current = await repo.findOne({ sort: { updatedAt: 'desc' } });
       const value = { timezone: req.body.timezone, days: req.body.days, holidays: req.body.holidays || [], updatedBy: actor(req).username };
       const result = current ? (await repo.update({ id: current.id }, value))[0] || { ...current, ...value } : await repo.insert(value);
+      await invalidateBusinessHoursCache();
       const now = new Date();
       const local = new Date(now.toLocaleString('en-US', { timeZone: value.timezone }));
       const day = value.days.find((item: any) => item.weekday === local.getDay());

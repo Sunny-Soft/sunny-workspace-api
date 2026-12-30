@@ -1,9 +1,10 @@
 import { Server } from 'http';
 import { getRepository } from '@raymondfox/lite-orm';
 import { NodeSocketServer, SocketClient } from '@sunnysoft/sdk/socket/node';
-import { TaskNotification, User, UserSession } from './entities';
+import { TaskNotification, User } from './entities';
 import logger from './logger';
 import { verifyToken } from './utils/auth.utils';
+import { sessionCacheService } from './services/realtime/session-cache.service';
 import {
   PresenceTransition,
   presenceStore,
@@ -64,11 +65,17 @@ export function roleRoom(role: string): string {
   return `role:${role.toLowerCase()}`;
 }
 
+export function sessionRoom(sessionId: string): string {
+  return `session:${sessionId}`;
+}
+
 interface SocketStaffIdentity {
   userId?: string;
   username?: string;
   department?: string;
   role?: string;
+  sessionId?: string;
+  deviceInfo?: string;
 }
 
 export const createSocket = (server: Server): NodeSocketServer => {
@@ -84,9 +91,7 @@ export const createSocket = (server: Server): NodeSocketServer => {
         if (!userId) return false;
 
         const [session, user] = await Promise.all([
-          getRepository(UserSession).findOne({
-            filters: { token, userId, revokedAt: null },
-          }),
+          sessionCacheService.resolveActiveSession(token, userId),
           getRepository(User).findOne({
             filters: { id: userId, isActive: true },
           }),
@@ -99,6 +104,8 @@ export const createSocket = (server: Server): NodeSocketServer => {
           username: user.username,
           department: user.department,
           role: user.role,
+          sessionId: session.id,
+          deviceInfo: session.deviceInfo,
         };
       } catch {
         return false;
@@ -119,11 +126,20 @@ export const createSocket = (server: Server): NodeSocketServer => {
           socket.join(client, roleRoom(identity.role));
         }
 
+        if (identity.sessionId) {
+          socket.join(client, sessionRoom(identity.sessionId));
+        }
+
         const transition = presenceStore.registerSocket(
           identity.userId,
           client.id,
           identity.username,
           true,
+          {
+            sessionId: identity.sessionId,
+            deviceInfo: identity.deviceInfo,
+            client,
+          },
         );
         persistAndBroadcastPresence(transition);
 
@@ -137,6 +153,7 @@ export const createSocket = (server: Server): NodeSocketServer => {
           username: identity.username,
           department: identity.department,
           role: identity.role,
+          sessionId: identity.sessionId,
           userStatus: transition.status,
           isOnline: transition.isOnline,
           unreadNotifications,
@@ -167,17 +184,19 @@ export const createSocket = (server: Server): NodeSocketServer => {
     socket.sendEvent(client, 'pong', { ts: data?.ts ?? Date.now(), serverTs: Date.now() });
   });
 
-  socket.on<{ focused?: boolean; deviceType?: 'desktop' | 'mobile' }>('presence', (client, data) => {
+  socket.on<{ focused?: boolean; deviceType?: 'desktop' | 'mobile'; activeTicketId?: string | null }>('presence', (client, data) => {
     const identity = (client.user || client.metadata || {}) as SocketStaffIdentity;
     if (!identity.userId) return;
     const focused = Boolean(data?.focused);
     const deviceType = data?.deviceType === 'mobile' ? 'mobile' : 'desktop';
+    const activeTicketId = data?.activeTicketId !== undefined ? (data.activeTicketId || null) : undefined;
     const transition = presenceStore.setFocus(
       identity.userId,
       client.id,
       focused,
       deviceType,
       identity.username,
+      activeTicketId,
     );
     persistAndBroadcastPresence(transition);
   });

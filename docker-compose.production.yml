@@ -45,6 +45,15 @@ services:
       AI_STT_PROVIDER_URL: ${AI_STT_PROVIDER_URL:-}
       AI_STT_API_KEY: ${AI_STT_API_KEY:-}
       AI_STT_MODEL: ${AI_STT_MODEL:-}
+      REDIS_ENABLED: ${REDIS_ENABLED:-true}
+      REDIS_HOST: ${REDIS_HOST:-host.docker.internal}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: ${REDIS_DB:-1}
+      REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:-sunny:ws:}
+      NOTIFIER_URL: ${NOTIFIER_URL:-https://api.notifier.sunnysoft.com.br}
+      NOTIFIER_SECRET: ${NOTIFIER_SECRET:-}
+      NOTIFIER_ORIGIN: ${NOTIFIER_ORIGIN:-Sunny Workspace}
     ports:
       - "127.0.0.1:${HOST_PORT:-3032}:3031"
     networks:
