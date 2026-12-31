@@ -438,6 +438,27 @@ export class DevAttachment {
   createdAt!: Date;
 }
 
+@table('dev_checklists')
+export class DevChecklist {
+  @field({ primaryKey: true, generated: true })
+  id!: string;
+
+  @field()
+  developmentId!: string;
+
+  @field()
+  title!: string;
+
+  @field()
+  position!: number;
+
+  @field({ type: FieldType.TIMESTAMP, generated: true })
+  createdAt!: Date;
+
+  @field({ type: FieldType.TIMESTAMP, generated: true })
+  updatedAt!: Date;
+}
+
 @table('dev_checklist_items')
 export class DevChecklistItem {
   @field({ primaryKey: true, generated: true })
@@ -445,6 +466,9 @@ export class DevChecklistItem {
 
   @field()
   developmentId!: string;
+
+  @field({ nullable: true })
+  checklistId?: string | null;
 
   @field()
   label!: string;
@@ -463,4 +487,31 @@ export class DevChecklistItem {
 
   @field({ type: FieldType.TIMESTAMP, generated: true })
   createdAt!: Date;
+}
+
+@table('dev_priority_deadlines')
+export class DevPriorityDeadline {
+  @field({ primaryKey: true })
+  priority!: DevPriority;
+
+  @field()
+  label!: string;
+
+  @field()
+  days!: number;
+
+  @field()
+  color!: string;
+
+  @field()
+  description!: string;
+
+  @field()
+  sortOrder!: number;
+
+  @field()
+  updatedBy!: string;
+
+  @field({ type: FieldType.TIMESTAMP, generated: true })
+  updatedAt!: Date;
 }

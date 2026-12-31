@@ -1,6 +1,7 @@
 import { getPool, getRepository } from '@raymondfox/lite-orm';
 import { DEV_STATUS_LABELS } from '../../constants/dev-workflow.constants';
 import {
+  DevChecklist,
   DevChecklistItem,
   Development,
   DevelopmentRelation,
@@ -62,16 +63,79 @@ export async function removeDevelopmentRelation(devId: string, relationId: strin
   socketEmitter.emitToTickets('dev:updated', { developmentId: devId });
 }
 
-export async function addDevelopmentChecklistItem(devId: string, label: string) {
+export async function createDevelopmentChecklist(devId: string, title?: string) {
+  const cleanTitle = (title || 'Checklist').trim() || 'Checklist';
+  const maxRes = await getPool().query<{ maxPos: number }>(
+    `SELECT COALESCE(MAX(position), -1)::int AS "maxPos" FROM dev_checklists WHERE development_id = $1::uuid`,
+    [devId],
+  );
+  const created = await getRepository(DevChecklist).insert({
+    developmentId: devId,
+    title: cleanTitle,
+    position: (maxRes.rows[0]?.maxPos ?? -1) + 1,
+  });
+  socketEmitter.emitToTickets('dev:updated', { developmentId: devId });
+  return created;
+}
+
+export async function updateDevelopmentChecklist(
+  devId: string,
+  checklistId: string,
+  patch: { title?: string; position?: number },
+) {
+  const repo = getRepository(DevChecklist);
+  const existing = await repo.findOne({ filters: { id: checklistId, developmentId: devId } });
+  if (!existing) throw httpError(404, 'Checklist não encontrada.', 'CHECKLIST_GROUP_NOT_FOUND');
+
+  const update: Record<string, unknown> = {};
+  if (patch.title !== undefined && patch.title.trim()) update.title = patch.title.trim();
+  if (patch.position !== undefined && Number.isFinite(Number(patch.position))) {
+    update.position = Math.max(0, Math.floor(Number(patch.position)));
+  }
+
+  const [updated] = Object.keys(update).length > 0 ? await repo.update({ id: checklistId }, update) : [existing];
+  socketEmitter.emitToTickets('dev:updated', { developmentId: devId });
+  return updated || existing;
+}
+
+export async function deleteDevelopmentChecklist(devId: string, checklistId: string): Promise<void> {
+  const db = getPool();
+  await db.query(`DELETE FROM dev_checklist_items WHERE development_id = $1::uuid AND checklist_id = $2::uuid`, [
+    devId,
+    checklistId,
+  ]);
+  await getRepository(DevChecklist).delete({ id: checklistId });
+  socketEmitter.emitToTickets('dev:updated', { developmentId: devId });
+}
+
+export async function addDevelopmentChecklistItem(devId: string, label: string, checklistId?: string | null) {
   const clean = (label || '').trim();
   if (!clean) throw httpError(400, 'Informe o texto do critério.', 'CHECKLIST_LABEL_REQUIRED');
 
+  let resolvedChecklistId: string | null = checklistId && isUuid(checklistId) ? checklistId : null;
+  if (!resolvedChecklistId) {
+    const firstGroup = await getPool().query<{ id: string }>(
+      `SELECT id FROM dev_checklists WHERE development_id = $1::uuid ORDER BY position ASC, created_at ASC LIMIT 1`,
+      [devId],
+    );
+    if (firstGroup.rows[0]?.id) {
+      resolvedChecklistId = firstGroup.rows[0].id;
+    } else {
+      const createdGroup = await createDevelopmentChecklist(devId, 'Checklist');
+      resolvedChecklistId = createdGroup.id;
+    }
+  }
+
   const maxRes = await getPool().query<{ maxPos: number }>(
-    `SELECT COALESCE(MAX(position), -1)::int AS "maxPos" FROM dev_checklist_items WHERE development_id = $1::uuid`,
-    [devId],
+    `SELECT COALESCE(MAX(position), -1)::int AS "maxPos"
+     FROM dev_checklist_items
+     WHERE development_id = $1::uuid
+       AND ($2::uuid IS NULL OR checklist_id = $2::uuid)`,
+    [devId, resolvedChecklistId],
   );
   const created = await getRepository(DevChecklistItem).insert({
     developmentId: devId,
+    checklistId: resolvedChecklistId,
     label: clean,
     completed: false,
     position: (maxRes.rows[0]?.maxPos ?? -1) + 1,

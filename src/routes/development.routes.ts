@@ -1,13 +1,34 @@
 import { Router } from 'express';
 import { AuthenticatedRequest, authMiddleware } from '../middleware/auth.middleware';
 import DevKanbanColumnUseCase from '../usecases/dev-workflow/devKanbanColumnUseCase';
+import DevPriorityDeadlineUseCase from '../usecases/dev-workflow/devPriorityDeadlineUseCase';
 import DevelopmentUseCase from '../usecases/dev-workflow/developmentUseCase';
 
 const router = Router();
 const useCase = new DevelopmentUseCase();
 const columnUseCase = new DevKanbanColumnUseCase();
+const priorityDeadlineUseCase = new DevPriorityDeadlineUseCase();
 
 router.use(authMiddleware);
+
+router.get('/priority-deadlines', async (_req, res, next) => {
+  try {
+    const items = await priorityDeadlineUseCase.list();
+    res.json(items);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put('/priority-deadlines', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const items = Array.isArray(req.body?.items) ? req.body.items : req.body;
+    const updated = await priorityDeadlineUseCase.updateAll(items, req.auth!.username);
+    res.json(updated);
+  } catch (err) {
+    next(err);
+  }
+});
 
 router.get('/columns', async (_req, res, next) => {
   try {
@@ -109,6 +130,32 @@ router.delete('/:id/watch', async (req: AuthenticatedRequest, res, next) => {
   }
 });
 
+router.post('/:id/watchers/:userId', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const result = await useCase.setMemberWatcher(
+      String(req.params.id),
+      String(req.params.userId),
+      true,
+    );
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete('/:id/watchers/:userId', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const result = await useCase.setMemberWatcher(
+      String(req.params.id),
+      String(req.params.userId),
+      false,
+    );
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.post('/', async (req: AuthenticatedRequest, res, next) => {
   try {
     const created = await useCase.create(req.body || {}, {
@@ -171,9 +218,44 @@ router.delete('/:id/relations/:relationId', async (req, res, next) => {
   }
 });
 
+router.post('/:id/checklists', async (req, res, next) => {
+  try {
+    const created = await useCase.createChecklist(String(req.params.id), req.body?.title);
+    res.status(201).json(created);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.patch('/:id/checklists/:checklistId', async (req, res, next) => {
+  try {
+    const updated = await useCase.updateChecklist(
+      String(req.params.id),
+      String(req.params.checklistId),
+      req.body || {},
+    );
+    res.json(updated);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete('/:id/checklists/:checklistId', async (req, res, next) => {
+  try {
+    await useCase.deleteChecklist(String(req.params.id), String(req.params.checklistId));
+    res.status(204).end();
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.post('/:id/checklist', async (req, res, next) => {
   try {
-    const created = await useCase.addChecklistItem(String(req.params.id), req.body?.label);
+    const created = await useCase.addChecklistItem(
+      String(req.params.id),
+      req.body?.label,
+      req.body?.checklistId ?? null,
+    );
     res.status(201).json(created);
   } catch (err) {
     next(err);

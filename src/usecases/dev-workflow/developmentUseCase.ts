@@ -21,12 +21,16 @@ import {
   addDevelopmentChecklistItem,
   addDevelopmentRelation,
   cleanupOrphanDevThreadAttachments,
+  createDevelopmentChecklist,
+  deleteDevelopmentChecklist,
   deleteDevelopmentChecklistItem,
   removeDevelopmentRelation,
+  updateDevelopmentChecklist,
   updateDevelopmentChecklistItem,
 } from './development-extras.service';
 import { nextDevCode } from './devRequestUseCase';
 import DevKanbanColumnUseCase from './devKanbanColumnUseCase';
+import DevPriorityDeadlineUseCase from './devPriorityDeadlineUseCase';
 import DevThreadUseCase, { DevActor } from './devThreadUseCase';
 
 export { VALID_DEV_STATUSES };
@@ -37,6 +41,7 @@ const VALID_PRIORITIES: DevPriority[] = ['low', 'medium', 'high', 'urgent'];
 export default class DevelopmentUseCase {
   private readonly threads = new DevThreadUseCase();
   private readonly columns = new DevKanbanColumnUseCase();
+  private readonly priorityDeadlines = new DevPriorityDeadlineUseCase();
 
   async list(
     filters?: {
@@ -254,7 +259,7 @@ export default class DevelopmentUseCase {
     if (!base) throw httpError(404, 'Demanda de desenvolvimento não encontrada.', 'DEV_NOT_FOUND');
 
     const db = getPool();
-    const [subtasksRes, relationsRes, checklistRes, requestsRes, watchers, activities] =
+    const [subtasksRes, relationsRes, checklistGroupsRes, checklistRes, requestsRes, watchers, activities] =
       await Promise.all([
       db.query(
         `SELECT
@@ -293,10 +298,38 @@ export default class DevelopmentUseCase {
          ORDER BY r.created_at ASC`,
         [id],
       ),
-      db.query(
+      db.query<{
+        id: string;
+        developmentId: string;
+        title: string;
+        position: number;
+        createdAt: Date;
+      }>(
         `SELECT
            id,
            development_id AS "developmentId",
+           title,
+           position,
+           created_at AS "createdAt"
+         FROM dev_checklists
+         WHERE development_id = $1::uuid
+         ORDER BY position ASC, created_at ASC`,
+        [id],
+      ).catch(() => ({ rows: [] as Array<{ id: string; developmentId: string; title: string; position: number; createdAt: Date }> })),
+      db.query<{
+        id: string;
+        developmentId: string;
+        checklistId?: string | null;
+        label: string;
+        completed: boolean;
+        position: number;
+        completedByName?: string | null;
+        completedAt?: Date | null;
+      }>(
+        `SELECT
+           id,
+           development_id AS "developmentId",
+           checklist_id AS "checklistId",
            label,
            completed,
            position,
@@ -330,11 +363,45 @@ export default class DevelopmentUseCase {
       workNotifications.listActivities('development', id, 40),
     ]);
 
+    const itemsByGroup = new Map<string, typeof checklistRes.rows>();
+    const ungroupedItems: typeof checklistRes.rows = [];
+    for (const item of checklistRes.rows) {
+      if (item.checklistId) {
+        const listForGroup = itemsByGroup.get(item.checklistId) || [];
+        listForGroup.push(item);
+        itemsByGroup.set(item.checklistId, listForGroup);
+      } else {
+        ungroupedItems.push(item);
+      }
+    }
+
+    const checklists = checklistGroupsRes.rows.map((g) => ({
+      id: g.id,
+      developmentId: g.developmentId,
+      title: g.title,
+      position: g.position,
+      items: itemsByGroup.get(g.id) || [],
+    }));
+    if (ungroupedItems.length > 0) {
+      if (checklists.length > 0) {
+        checklists[0].items.push(...ungroupedItems);
+      } else {
+        checklists.push({
+          id: 'default',
+          developmentId: id,
+          title: 'Checklist',
+          position: 0,
+          items: ungroupedItems,
+        });
+      }
+    }
+
     return {
       ...base,
       subtasks: subtasksRes.rows,
       relations: relationsRes.rows,
       checklist: checklistRes.rows,
+      checklists,
       linkedRequests: requestsRes.rows,
       watchers,
       activities,
@@ -349,6 +416,22 @@ export default class DevelopmentUseCase {
     const result = await workNotifications.toggleWatcher('development', id, userId, desiredState);
     socketEmitter.emitToTickets('dev:updated', { developmentId: id });
     return result;
+  }
+
+  async setMemberWatcher(id: string, targetUserId: string, watching: boolean) {
+    if (!isUuid(targetUserId)) {
+      throw httpError(400, 'Usuário inválido.', 'INVALID_USER_ID');
+    }
+    const existing = await getRepository(Development).findById(id);
+    if (!existing) throw httpError(404, 'Demanda não encontrada.', 'DEV_NOT_FOUND');
+    if (watching) {
+      await workNotifications.addWatcher('development', id, targetUserId);
+    } else {
+      await workNotifications.removeWatcher('development', id, targetUserId);
+    }
+    const watchers = await workNotifications.listWatchers('development', id);
+    socketEmitter.emitToTickets('dev:updated', { developmentId: id });
+    return { watchersCount: watchers.length, watchers };
   }
 
   async create(
@@ -368,6 +451,7 @@ export default class DevelopmentUseCase {
       branchName?: string;
       prUrl?: string;
       dueDate?: string | null;
+      startedAt?: string | null;
       labels?: string[];
     },
     actor: DevActor,
@@ -408,6 +492,22 @@ export default class DevelopmentUseCase {
     const threadId = await this.threads.createThread();
     const devCode = await nextDevCode();
 
+    const effectivePriority: DevPriority = VALID_PRIORITIES.includes(input.priority as DevPriority)
+      ? (input.priority as DevPriority)
+      : 'medium';
+    const effectiveStartedAt = input.startedAt
+      ? new Date(input.startedAt)
+      : status === 'em_progresso'
+        ? new Date()
+        : null;
+    const effectiveDueDate =
+      input.dueDate !== undefined
+        ? input.dueDate || null
+        : await this.priorityDeadlines.calculateDueDateIso(
+            effectivePriority,
+            effectiveStartedAt || new Date(),
+          );
+
     const created = await getRepository(Development).insert({
       devCode,
       threadId,
@@ -416,9 +516,7 @@ export default class DevelopmentUseCase {
       title,
       description: (input.description || '').trim(),
       type: VALID_TYPES.includes(input.type as DevItemType) ? (input.type as DevItemType) : 'improvement',
-      priority: VALID_PRIORITIES.includes(input.priority as DevPriority)
-        ? (input.priority as DevPriority)
-        : 'medium',
+      priority: effectivePriority,
       status,
       position: (maxPosRes.rows[0]?.maxPos ?? -1) + 1,
       systemId: system.id,
@@ -435,8 +533,8 @@ export default class DevelopmentUseCase {
       createdByName: actor.username,
       branchName: (input.branchName || '').trim(),
       prUrl: (input.prUrl || '').trim(),
-      dueDate: input.dueDate || null,
-      startedAt: status === 'em_progresso' ? new Date() : null,
+      dueDate: effectiveDueDate,
+      startedAt: effectiveStartedAt,
       completedAt: isDone ? new Date() : null,
       labels: Array.isArray(input.labels) ? input.labels.filter(Boolean) : [],
     });
@@ -520,6 +618,7 @@ export default class DevelopmentUseCase {
       branchName: string;
       prUrl: string;
       dueDate: string | null;
+      startedAt: string | null;
       labels: string[];
     }>,
     actor: DevActor,
@@ -541,6 +640,9 @@ export default class DevelopmentUseCase {
     if (input.branchName !== undefined) patch.branchName = input.branchName.trim();
     if (input.prUrl !== undefined) patch.prUrl = input.prUrl.trim();
     if (input.dueDate !== undefined) patch.dueDate = input.dueDate || null;
+    if (input.startedAt !== undefined) {
+      patch.startedAt = input.startedAt ? new Date(input.startedAt) : null;
+    }
     if (input.labels !== undefined && Array.isArray(input.labels)) patch.labels = input.labels;
     if (input.targetPackageId !== undefined) {
       patch.targetPackageId =
@@ -752,10 +854,26 @@ export default class DevelopmentUseCase {
     return this.getById(devId);
   }
 
-  // ---------- Checklist / Critérios de aceite ----------
+  // ---------- Checklists / Critérios de aceite ----------
 
-  async addChecklistItem(devId: string, label: string) {
-    return addDevelopmentChecklistItem(devId, label);
+  async createChecklist(devId: string, title?: string) {
+    return createDevelopmentChecklist(devId, title);
+  }
+
+  async updateChecklist(
+    devId: string,
+    checklistId: string,
+    patch: { title?: string; position?: number },
+  ) {
+    return updateDevelopmentChecklist(devId, checklistId, patch);
+  }
+
+  async deleteChecklist(devId: string, checklistId: string) {
+    await deleteDevelopmentChecklist(devId, checklistId);
+  }
+
+  async addChecklistItem(devId: string, label: string, checklistId?: string | null) {
+    return addDevelopmentChecklistItem(devId, label, checklistId);
   }
 
   async updateChecklistItem(
