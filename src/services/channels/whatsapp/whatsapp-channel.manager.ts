@@ -1,4 +1,4 @@
-import { getRepository } from '@raymondfox/lite-orm';
+import { getPool, getRepository } from '@raymondfox/lite-orm';
 import NodeCache from '@cacheable/node-cache';
 import makeWASocket, {
   AnyMessageContent,
@@ -144,7 +144,9 @@ class WhatsAppChannelManager implements ChannelAdapter {
   private readonly avatarSyncCache = new Map<string, number>();
   private readonly avatarSyncInFlight = new Set<string>();
   private cachedVersion: [number, number, number] | undefined;
+  private cachedVersionAt = 0;
   private watchdogTimer: NodeJS.Timeout | null = null;
+  private static readonly VERSION_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
   private getOrCreateInstance(channelId: string): ChannelInstance {
     let instance = this.instances.get(channelId);
@@ -202,17 +204,78 @@ class WhatsAppChannelManager implements ChannelAdapter {
 
         if (instance.state.status === 'initializing' && now - updatedMs > 90_000) {
           log.warn(`Watchdog: canal ${instance.channelId} travado em initializing. Reconectando...`);
+          this.disposeSocket(instance);
           this.scheduleReconnect(instance, 2_000);
         } else if (
           instance.state.status === 'disconnected' &&
           !instance.reconnectTimer &&
           !instance.initializing
         ) {
+          log.warn(`Watchdog: canal ${instance.channelId} desconectado com auto-reconexão ativa. Reconectando...`);
           this.scheduleReconnect(instance, 3_000);
+        } else if (instance.state.status === 'connected') {
+          const ws: any = (instance.sock as any)?.ws;
+          const wsClosed =
+            !instance.sock ||
+            (ws && (ws.isClosed === true || ws.readyState === 2 || ws.readyState === 3));
+          if (wsClosed) {
+            log.warn(`Watchdog: WebSocket do canal ${instance.channelId} encerrou silenciosamente. Reconectando...`);
+            this.disposeSocket(instance);
+            this.setState(instance, { status: 'disconnected', qr: null });
+            this.scheduleReconnect(instance, 2_000);
+          }
         }
       }
     }, 30_000);
     this.watchdogTimer.unref();
+  }
+
+  private disposeSocket(instance: ChannelInstance): void {
+    const oldSock = instance.sock;
+    instance.sock = null;
+    if (!oldSock) return;
+    try {
+      oldSock.ev.removeAllListeners('connection.update');
+      oldSock.ev.removeAllListeners('creds.update');
+      oldSock.ev.removeAllListeners('messages.upsert');
+      oldSock.ev.removeAllListeners('messages.update');
+    } catch {
+      // ignore listener cleanup errors
+    }
+    try {
+      oldSock.end(new Error('Socket replaced'));
+    } catch {
+      // ignore socket close errors
+    }
+  }
+
+  private async persistAutoConnectFlag(channelId: string, autoConnect: boolean): Promise<void> {
+    try {
+      const repo = getRepository(Channel);
+      const channel = await repo.findById(channelId);
+      if (!channel) return;
+      const currentSettings = (channel.settings || {}) as Record<string, unknown>;
+      if (currentSettings.autoConnect === autoConnect) return;
+      await repo.update({ id: channelId }, {
+        settings: { ...currentSettings, autoConnect },
+      });
+    } catch (err: any) {
+      log.warn(`Não foi possível persistir autoConnect=${autoConnect} para canal ${channelId}: ${err?.message}`);
+    }
+  }
+
+  private async hasSavedCredentials(channelId: string): Promise<boolean> {
+    try {
+      const { rows } = await getPool().query<{ exists: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1 FROM whatsapp_auth_state WHERE channel_id = $1 AND key_id = 'creds'
+         ) AS exists`,
+        [channelId],
+      );
+      return Boolean(rows[0]?.exists);
+    } catch {
+      return false;
+    }
   }
 
   async startAutoConnectChannels(): Promise<void> {
@@ -225,6 +288,11 @@ class WhatsAppChannelManager implements ChannelAdapter {
 
     for (const channel of channels) {
       if (channel.settings?.autoConnect === false) continue;
+      // Só auto-conecta na inicialização canais já pareados (ou explicitamente marcados autoConnect: true)
+      const shouldStart =
+        channel.settings?.autoConnect === true || (await this.hasSavedCredentials(channel.id));
+      if (!shouldStart) continue;
+
       this.connect(channel.id).catch((err) =>
         log.warn(`Falha no auto-connect do canal WhatsApp ${channel.key}: ${err?.message}`),
       );
@@ -242,6 +310,9 @@ class WhatsAppChannelManager implements ChannelAdapter {
 
     const instance = this.getOrCreateInstance(channelId);
     instance.shouldMaintain = true;
+    instance.reconnectAttempts = 0;
+    this.startWatchdog();
+    void this.persistAutoConnectFlag(channelId, true);
 
     if (instance.state.status === 'connected' && instance.sock) {
       return instance.state;
@@ -268,18 +339,12 @@ class WhatsAppChannelManager implements ChannelAdapter {
   async disconnect(channelId: string): Promise<WhatsAppSessionSnapshot> {
     const instance = this.getOrCreateInstance(channelId);
     instance.shouldMaintain = false;
+    void this.persistAutoConnectFlag(channelId, false);
     if (instance.reconnectTimer) {
       clearTimeout(instance.reconnectTimer);
       instance.reconnectTimer = null;
     }
-    if (instance.sock) {
-      try {
-        instance.sock.end(new Error('Manual disconnect'));
-      } catch {
-        // Ignora erro ao encerrar socket
-      }
-      instance.sock = null;
-    }
+    this.disposeSocket(instance);
     this.setState(instance, { status: 'disconnected', qr: null });
     return instance.state;
   }
@@ -287,6 +352,7 @@ class WhatsAppChannelManager implements ChannelAdapter {
   async logout(channelId: string): Promise<WhatsAppSessionSnapshot> {
     const instance = this.getOrCreateInstance(channelId);
     instance.shouldMaintain = false;
+    void this.persistAutoConnectFlag(channelId, false);
     if (instance.reconnectTimer) {
       clearTimeout(instance.reconnectTimer);
       instance.reconnectTimer = null;
@@ -296,13 +362,9 @@ class WhatsAppChannelManager implements ChannelAdapter {
       try {
         await instance.sock.logout();
       } catch {
-        try {
-          instance.sock.end(new Error('Manual logout'));
-        } catch {
-          // ignore
-        }
+        // ignore
       }
-      instance.sock = null;
+      this.disposeSocket(instance);
     }
 
     const { clearAll } = await usePostgresAuthState(channelId);
@@ -336,11 +398,20 @@ class WhatsAppChannelManager implements ChannelAdapter {
   }
 
   private async resolveWaVersion(): Promise<[number, number, number]> {
-    if (this.cachedVersion) return this.cachedVersion;
+    if (
+      this.cachedVersion &&
+      Date.now() - this.cachedVersionAt < WhatsAppChannelManager.VERSION_CACHE_TTL_MS
+    ) {
+      return this.cachedVersion;
+    }
     try {
-      const res = await fetchLatestWaWebVersion({});
-      if (res.version) {
+      const res = await Promise.race([
+        fetchLatestWaWebVersion({}),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 8_000)),
+      ]);
+      if (res?.version) {
         this.cachedVersion = res.version;
+        this.cachedVersionAt = Date.now();
         return res.version;
       }
     } catch {
@@ -348,6 +419,7 @@ class WhatsAppChannelManager implements ChannelAdapter {
     }
     const fallback = await fetchLatestBaileysVersion();
     this.cachedVersion = fallback.version;
+    this.cachedVersionAt = Date.now();
     return fallback.version;
   }
 
@@ -358,6 +430,7 @@ class WhatsAppChannelManager implements ChannelAdapter {
     instance.reconnectAttempts += 1;
     if (instance.reconnectAttempts >= 3) {
       this.cachedVersion = undefined;
+      this.cachedVersionAt = 0;
     }
 
     const delay =
@@ -366,14 +439,20 @@ class WhatsAppChannelManager implements ChannelAdapter {
     instance.reconnectTimer = setTimeout(() => {
       instance.reconnectTimer = null;
       if (!instance.shouldMaintain) return;
-      this.initializeSocket(instance).catch((err) => {
-        log.warn(`Erro na reconexão do canal ${instance.channelId}: ${err?.message}`);
-        this.scheduleReconnect(instance);
-      });
+      if (instance.initializing) return;
+      instance.initializing = this.initializeSocket(instance)
+        .catch((err) => {
+          log.warn(`Erro na reconexão do canal ${instance.channelId}: ${err?.message}`);
+          this.scheduleReconnect(instance);
+        })
+        .finally(() => {
+          instance.initializing = null;
+        });
     }, delay);
   }
 
   private async initializeSocket(instance: ChannelInstance): Promise<void> {
+    this.disposeSocket(instance);
     this.setState(instance, { status: 'initializing', qr: null });
 
     const { state, saveCreds, clearAll } = await usePostgresAuthState(instance.channelId);

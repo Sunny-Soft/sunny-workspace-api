@@ -59,7 +59,7 @@ export const env = {
   },
 
   whatsapp: {
-    autoConnectOnStartup: parseBoolean(process.env.WHATSAPP_AUTO_CONNECT, false),
+    autoConnectOnStartup: parseBoolean(process.env.WHATSAPP_AUTO_CONNECT, true),
     logLevel: process.env.BAILEYS_LOG_LEVEL || 'warn',
   },
 
