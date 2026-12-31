@@ -13,6 +13,7 @@ import {
   User,
 } from '../../entities';
 import { socketEmitter } from '../../services/realtime/socket-emitter.service';
+import { workNotifications } from '../../services/work-notifications.service';
 import { httpError } from '../../utils/http-error.util';
 import { isUuid } from '../releases/systemUseCase';
 import DevKanbanColumnUseCase from './devKanbanColumnUseCase';
@@ -560,6 +561,12 @@ export default class DevRequestUseCase {
           rejectionReason: '',
         },
       );
+
+      await workNotifications.addWatcher('development', dev.id, actor.userId);
+      await workNotifications.recordView('development', dev.id, actor.userId);
+      if (assignee?.id) {
+        await workNotifications.addWatcher('development', dev.id, assignee.id);
+      }
 
       await this.threads.addSystemEvent(
         request.threadId,

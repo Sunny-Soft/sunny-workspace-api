@@ -73,7 +73,8 @@ router.get('/', async (req: AuthenticatedRequest, res, next) => {
 
 router.get('/:id', async (req: AuthenticatedRequest, res, next) => {
   try {
-    const detail = await useCase.getById(String(req.params.id), req.auth?.userId);
+    const recordView = req.query.trackView !== 'false';
+    const detail = await useCase.getById(String(req.params.id), req.auth?.userId, { recordView });
     res.json(detail);
   } catch (err) {
     next(err);

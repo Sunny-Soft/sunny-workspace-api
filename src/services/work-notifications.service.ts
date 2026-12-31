@@ -14,6 +14,9 @@ export type WorkEntityType = (typeof WORK_ENTITY_TYPES)[number];
 export interface WorkWatcherUser {
   id: string;
   username: string;
+  viewed?: boolean;
+  firstViewedAt?: Date | string | null;
+  lastViewedAt?: Date | string | null;
 }
 
 export interface WorkActivityItem {
@@ -97,14 +100,70 @@ class WorkNotificationsService {
 
   async listWatchers(entityType: WorkEntityType, entityId: string): Promise<WorkWatcherUser[]> {
     const res = await getPool().query<WorkWatcherUser>(
-      `SELECT u.id, u.username
+      `SELECT
+         u.id,
+         u.username,
+         (v.user_id IS NOT NULL) AS viewed,
+         v.first_viewed_at AS "firstViewedAt",
+         v.last_viewed_at AS "lastViewedAt"
        FROM work_item_watchers w
        INNER JOIN users u ON u.id = w.user_id
+       LEFT JOIN work_item_views v
+         ON v.entity_type = w.entity_type
+        AND v.entity_id = w.entity_id
+        AND v.user_id = w.user_id
        WHERE w.entity_type = $1 AND w.entity_id = $2::uuid
        ORDER BY w.created_at ASC`,
       [entityType, entityId],
     );
     return res.rows;
+  }
+
+  async recordView(
+    entityType: WorkEntityType,
+    entityId: string,
+    userId: string,
+  ): Promise<{ firstView: boolean; firstViewedAt: Date | string } | null> {
+    if (!userId || !entityId) return null;
+    const res = await getPool().query<{ first_view: boolean; first_viewed_at: Date }>(
+      `INSERT INTO work_item_views (entity_type, entity_id, user_id)
+       VALUES ($1, $2::uuid, $3::uuid)
+       ON CONFLICT (entity_type, entity_id, user_id)
+       DO UPDATE SET
+         last_viewed_at = NOW(),
+         view_count = work_item_views.view_count + 1
+       RETURNING (xmax = 0) AS first_view, first_viewed_at`,
+      [entityType, entityId, userId],
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      firstView: Boolean(row.first_view),
+      firstViewedAt: row.first_viewed_at,
+    };
+  }
+
+  async getViewersMap(entityType: WorkEntityType): Promise<Map<string, Map<string, Date>>> {
+    const res = await getPool().query<{
+      entity_id: string;
+      user_id: string;
+      first_viewed_at: Date;
+    }>(
+      `SELECT entity_id, user_id, first_viewed_at
+       FROM work_item_views
+       WHERE entity_type = $1`,
+      [entityType],
+    );
+    const map = new Map<string, Map<string, Date>>();
+    for (const row of res.rows) {
+      let userMap = map.get(row.entity_id);
+      if (!userMap) {
+        userMap = new Map<string, Date>();
+        map.set(row.entity_id, userMap);
+      }
+      userMap.set(row.user_id, row.first_viewed_at);
+    }
+    return map;
   }
 
   async getWatchersMap(entityType: WorkEntityType): Promise<Map<string, string[]>> {

@@ -129,6 +129,7 @@ export default class DevThreadUseCase {
     );
     const dev = devRes.rows[0];
     if (dev) {
+      await workNotifications.recordView('development', dev.id, actor.userId).catch(() => undefined);
       await workNotifications.recordActivityAndNotify({
         entityType: 'development',
         entityId: dev.id,

@@ -89,7 +89,7 @@ export default class DevelopmentUseCase {
 
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
-    const [rowsRes, relRes, subRes, watchersMap, columnsMap] = await Promise.all([
+    const [rowsRes, relRes, subRes, watchersMap, viewersMap, columnsMap] = await Promise.all([
       db.query(
         `SELECT
            d.id,
@@ -163,6 +163,7 @@ export default class DevelopmentUseCase {
          WHERE parent_id IS NOT NULL`,
       ),
       workNotifications.getWatchersMap('development'),
+      workNotifications.getViewersMap('development'),
       this.columns.getMap(),
     ]);
 
@@ -211,6 +212,9 @@ export default class DevelopmentUseCase {
     return rowsRes.rows.map((row) => {
       const sub = subtasksMap.get(row.id) || { ids: [], total: 0, done: 0, blockingOpen: 0 };
       const watcherIds = watchersMap.get(row.id) || [];
+      const itemViews = viewersMap.get(row.id);
+      const assigneeViewedAt =
+        row.assignedToId && itemViews ? itemViews.get(row.assignedToId) ?? null : null;
       return {
         ...row,
         subtasksTotal: sub.total,
@@ -223,11 +227,28 @@ export default class DevelopmentUseCase {
         watcherIds,
         watchersCount: watcherIds.length,
         isWatching: viewerUserId ? watcherIds.includes(viewerUserId) : false,
+        assigneeViewed: Boolean(assigneeViewedAt),
+        assigneeViewedAt,
       };
     });
   }
 
-  async getById(id: string, viewerUserId?: string) {
+  async getById(id: string, viewerUserId?: string, options?: { recordView?: boolean }) {
+    if (!isUuid(id)) {
+      throw httpError(404, 'Demanda de desenvolvimento não encontrada.', 'DEV_NOT_FOUND');
+    }
+
+    if (options?.recordView && viewerUserId && isUuid(viewerUserId)) {
+      const existing = await getRepository(Development).findById(id);
+      if (!existing) {
+        throw httpError(404, 'Demanda de desenvolvimento não encontrada.', 'DEV_NOT_FOUND');
+      }
+      const viewRes = await workNotifications.recordView('development', id, viewerUserId);
+      if (viewRes?.firstView) {
+        socketEmitter.emitToTickets('dev:updated', { developmentId: id });
+      }
+    }
+
     const list = await this.list(undefined, viewerUserId);
     const base = list.find((item) => item.id === id);
     if (!base) throw httpError(404, 'Demanda de desenvolvimento não encontrada.', 'DEV_NOT_FOUND');
@@ -428,8 +449,9 @@ export default class DevelopmentUseCase {
       actor,
     );
 
-    // Inscreve automaticamente criador e responsável como seguidores
+    // Inscreve automaticamente criador e responsável como seguidores e marca o criador como visualizado
     await workNotifications.addWatcher('development', created.id, actor.userId);
+    await workNotifications.recordView('development', created.id, actor.userId);
     if (assignee?.id) {
       await workNotifications.addWatcher('development', created.id, assignee.id);
     }
