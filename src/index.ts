@@ -3,6 +3,7 @@ import { getPool } from '@raymondfox/lite-orm';
 import { env } from './config/env';
 import logger from './logger';
 import { connectDatabase, disconnectDatabase, executeMigrations } from './infra/database';
+import { connectRedis, disconnectRedis } from './infra/redis';
 import { ensureStorageBucket } from './infra/storage';
 import { createApp } from './app';
 import { createSocket, stopPresenceSweep } from './socket';
@@ -19,6 +20,8 @@ async function startServer() {
     if (env.pg.runMigrationsOnStartup) {
       await executeMigrations();
     }
+
+    await connectRedis();
 
     await getPool()
       .query(
@@ -65,6 +68,7 @@ async function startServer() {
           if (typeof (socket as any).stop === 'function') {
             (socket as any).stop();
           }
+          await disconnectRedis();
           await disconnectDatabase();
           log.info('Encerramento concluído com sucesso.');
           process.exit(0);

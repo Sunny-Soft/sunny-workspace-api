@@ -1,6 +1,7 @@
 import { getRepository } from '@raymondfox/lite-orm';
 import { Client, Company, Department, Message, Ticket, User } from '../../../entities';
-import { socketEmitter } from '../../../services/realtime/socket-emitter.service';
+import { presenceStore, socketEmitter } from '../../../services/realtime/socket-emitter.service';
+import { ticketSlaNotifier } from '../../../services/ticket-sla-notifier.service';
 import { httpError } from '../../../utils/http-error.util';
 import { TicketActor } from '../ticket.helpers';
 import { TransferTicketDTO } from './transferTicketUseCaseDTO';
@@ -111,10 +112,22 @@ export default class TransferTicketUseCase {
 
     if (targetUserId) {
       if (targetUserId !== actor.userId) {
-        socketEmitter.emitToUser(targetUserId, 'ticket:notify', notifyPayload);
+        const suppressAlert = presenceStore.isUserViewingTicket(targetUserId, result.id);
+        socketEmitter.emitToUser(targetUserId, 'ticket:notify', {
+          ...notifyPayload,
+          suppressAlert,
+        });
       }
     } else if (targetDepartmentName && targetDepartmentName.toLowerCase() !== 'aguardando') {
       socketEmitter.emitToDepartment(targetDepartmentName, 'ticket:notify', notifyPayload);
+      void ticketSlaNotifier
+        .notifyNewSectorTicket({
+          ticket: result,
+          client,
+          company,
+          trigger: 'transferred',
+        })
+        .catch(() => undefined);
     }
 
     return { ticket: result, transferMessage };

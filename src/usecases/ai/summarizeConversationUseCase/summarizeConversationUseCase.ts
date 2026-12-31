@@ -78,15 +78,16 @@ export default class SummarizeConversationUseCase {
     const systemsCatalog = systems.map((s) => `- ${s.id} | ${s.name} (${s.code})`).join('\n');
 
     const systemPrompt = isDevRequestMode
-      ? 'Você é um analista de produto/sistemas especializado em transformar atendimentos de suporte em solicitações técnicas claras de desenvolvimento (bug ou melhoria). Responda SEMPRE em JSON válido.'
+      ? 'Você é um analista de produto/sistemas brasileiro especializado em transformar atendimentos de suporte em solicitações técnicas claras de desenvolvimento (bug ou melhoria). Escreva TODOS os textos de conteúdo (título, descrição, módulo) OBRIGATORIAMENTE em Português do Brasil (pt-BR), nunca em inglês. Responda SEMPRE em JSON válido.'
       : isTaskMode
-        ? 'Você é um assistente técnico especializado em transformar conversas de suporte em tarefas claras e objetivas para a equipe. Responda SEMPRE em JSON válido.'
+        ? 'Você é um assistente técnico brasileiro especializado em transformar conversas de suporte em tarefas claras e objetivas para a equipe. Escreva TODOS os textos de conteúdo (título e descrição) OBRIGATORIAMENTE em Português do Brasil (pt-BR), nunca em inglês. Responda SEMPRE em JSON válido.'
         : isClosureMode
-          ? 'Você é um assistente de suporte técnico especializado em redigir observações concisas para encerramento de chamados em português. Retorne apenas texto puro, sem markdown e sem emojis.'
-          : 'Você é um assistente especializado em resumir conversas de atendimento ao cliente de forma clara, objetiva e estruturada em português.';
+          ? 'Você é um assistente de suporte técnico brasileiro especializado em redigir observações concisas para encerramento de chamados em Português do Brasil (pt-BR). Retorne apenas texto puro, sem markdown e sem emojis.'
+          : 'Você é um assistente brasileiro especializado em resumir conversas de atendimento ao cliente de forma clara, objetiva e estruturada em Português do Brasil (pt-BR).';
 
     const userPrompt = isDevRequestMode
       ? `Analise a conversa abaixo e transforme-a em uma Solicitação de Desenvolvimento.
+IMPORTANTE: Todos os textos livres (suggestedTitle, summary, suggestedModule) DEVEM ser escritos em Português do Brasil (pt-BR), mesmo que haja termos técnicos. Apenas os nomes das chaves JSON e os enums de "type" e "priority" devem permanecer exatamente como especificados.
 
 SISTEMAS CADASTRADOS:
 ${systemsCatalog || '(nenhum sistema cadastrado ainda)'}
@@ -96,23 +97,24 @@ ${conversationContext}
 
 Responda APENAS um JSON válido no formato:
 {
-  "suggestedTitle": "Título objetivo do bug ou melhoria (máximo 90 caracteres)",
-  "summary": "Descrição técnica clara com cenário do cliente, comportamento atual, comportamento esperado e impacto (máximo 180 palavras, sem markdown)",
+  "suggestedTitle": "Título objetivo em português do bug ou melhoria (máximo 90 caracteres)",
+  "summary": "Descrição técnica clara em português com cenário do cliente, comportamento atual, comportamento esperado e impacto (máximo 180 palavras, sem markdown)",
   "type": "bug" | "improvement" | "legislative",
   "priority": "low" | "medium" | "high" | "urgent",
   "suggestedSystemId": "UUID exato de um sistema da lista acima que melhor corresponde, ou string vazia se não der para identificar",
-  "suggestedModule": "Nome curto do módulo/tela afetado (ex: Fiscal, PDV, Relatórios), ou vazio"
+  "suggestedModule": "Nome curto em português do módulo/tela afetado (ex: Fiscal, PDV, Relatórios), ou vazio"
 }`
       : isTaskMode
         ? `Analise a conversa abaixo e transforme-a em uma tarefa para a equipe.
+IMPORTANTE: Escreva "suggestedTitle" e "summary" OBRIGATORIAMENTE em Português do Brasil (pt-BR), nunca em inglês.
 
 CONVERSA:
 ${conversationContext}
 
 Responda APENAS um JSON válido no formato:
 {
-  "suggestedTitle": "Título curto e objetivo da tarefa (máximo 80 caracteres)",
-  "summary": "Descrição clara da tarefa com problema relatado, contexto importante e próximos passos (máximo 150 palavras, sem markdown)"
+  "suggestedTitle": "Título curto e objetivo da tarefa em português (máximo 80 caracteres)",
+  "summary": "Descrição clara da tarefa em português com problema relatado, contexto importante e próximos passos (máximo 150 palavras, sem markdown)"
 }`
         : isClosureMode
           ? `Resuma o atendimento abaixo em um parágrafo curto (2 a 4 frases, máximo 90 palavras) para preencher o campo de Observações no encerramento do chamado.

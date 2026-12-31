@@ -144,6 +144,15 @@ jobs:
             AI_STT_PROVIDER_URL=${{ secrets.AI_STT_PROVIDER_URL || vars.AI_STT_PROVIDER_URL }}
             AI_STT_API_KEY=${{ secrets.AI_STT_API_KEY || vars.AI_STT_API_KEY }}
             AI_STT_MODEL=${{ secrets.AI_STT_MODEL || vars.AI_STT_MODEL }}
+            REDIS_ENABLED=${{ secrets.REDIS_ENABLED || vars.REDIS_ENABLED || 'true' }}
+            REDIS_HOST=${{ secrets.REDIS_HOST || vars.REDIS_HOST || 'host.docker.internal' }}
+            REDIS_PORT=${{ secrets.REDIS_PORT || vars.REDIS_PORT || '6379' }}
+            REDIS_PASSWORD=${{ secrets.REDIS_PASSWORD || vars.REDIS_PASSWORD || '' }}
+            REDIS_DB=${{ secrets.REDIS_DB || vars.REDIS_DB || '1' }}
+            REDIS_KEY_PREFIX=${{ secrets.REDIS_KEY_PREFIX || vars.REDIS_KEY_PREFIX || 'sunny:ws:' }}
+            NOTIFIER_URL=${{ secrets.NOTIFIER_URL || vars.NOTIFIER_URL || 'https://api.notifier.sunnysoft.com.br' }}
+            NOTIFIER_SECRET=${{ secrets.NOTIFIER_SECRET || vars.NOTIFIER_SECRET || 'notifiersunny1011' }}
+            NOTIFIER_ORIGIN=${{ secrets.NOTIFIER_ORIGIN || vars.NOTIFIER_ORIGIN || 'Sunny Workspace' }}
             EOF
 
             if [ -n "$GHCR_TOKEN" ]; then

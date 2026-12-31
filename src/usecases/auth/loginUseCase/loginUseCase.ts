@@ -4,6 +4,8 @@ import { env } from '../../../config/env';
 import { comparePassword, generateAccessToken } from '../../../utils/auth.utils';
 import { httpError } from '../../../utils/http-error.util';
 import { parseDeviceInfo, sanitizeUser } from '../../../utils/user-serializer.util';
+import { sessionCacheService } from '../../../services/realtime/session-cache.service';
+import { socketEmitter } from '../../../services/realtime/socket-emitter.service';
 import { LoginUseCaseDTO } from './loginUseCaseDTO';
 
 export interface LoginRequestMeta {
@@ -52,6 +54,7 @@ export default class LoginUseCase {
 
     let session: UserSession;
     if (sameDevice) {
+      const previousToken = sameDevice.token;
       const [updated] = await sessionRepo.update(
         { id: sameDevice.id },
         {
@@ -63,6 +66,7 @@ export default class LoginUseCase {
         },
       );
       session = updated || sameDevice;
+      await sessionCacheService.invalidateSession(sameDevice.id, previousToken);
     } else {
       const maxSessions = Math.max(1, env.auth.maxActiveSessions);
       const excessCount = activeSessions.length - maxSessions + 1;
@@ -70,6 +74,8 @@ export default class LoginUseCase {
         const toRevoke = activeSessions.slice(0, excessCount);
         for (const oldSession of toRevoke) {
           await sessionRepo.update({ id: oldSession.id }, { revokedAt: now });
+          await sessionCacheService.invalidateSession(oldSession.id, oldSession.token);
+          socketEmitter.disconnectSession(oldSession.id, 'SESSION_EVICTED');
         }
       }
 

@@ -1,5 +1,7 @@
 import { getRepository } from '@raymondfox/lite-orm';
 import { UserSession } from '../../../entities';
+import { sessionCacheService } from '../../../services/realtime/session-cache.service';
+import { socketEmitter } from '../../../services/realtime/socket-emitter.service';
 
 export default class RevokeOtherSessionsUseCase {
   async execute(userId: string, currentSessionId: string) {
@@ -11,6 +13,8 @@ export default class RevokeOtherSessionsUseCase {
     for (const session of sessions) {
       if (session.id === currentSessionId) continue;
       await repo.update({ id: session.id }, { revokedAt: now });
+      await sessionCacheService.invalidateSession(session.id, session.token);
+      socketEmitter.disconnectSession(session.id, 'SESSION_REVOKED');
       revokedCount += 1;
     }
 

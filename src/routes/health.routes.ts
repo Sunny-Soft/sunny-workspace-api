@@ -3,6 +3,7 @@ import { createHealthHandler } from '@sunnysoft/sdk/express';
 import { getPool } from '@raymondfox/lite-orm';
 import { env } from '../config/env';
 import { getDatabaseHealthStatus } from '../infra/database';
+import { getRedisHealthStatus } from '../infra/redis';
 import { getStorageHealthStatus } from '../infra/storage';
 import { whatsappChannelManager } from '../services/channels/whatsapp/whatsapp-channel.manager';
 import { workspaceScheduler } from '../services/scheduler/workspace-scheduler.service';
@@ -19,6 +20,12 @@ router.get(
         critical: true,
         timeoutMs: 3000,
         check: getDatabaseHealthStatus,
+      },
+      {
+        name: 'redis',
+        critical: false,
+        timeoutMs: 2000,
+        check: getRedisHealthStatus,
       },
       {
         name: 'storage',
