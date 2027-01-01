@@ -68,11 +68,7 @@ async function fetchWhatsappNotifiableUsers(
        WHERE is_active = TRUE
          AND whatsapp_enabled = TRUE
          AND COALESCE(TRIM(phone_number), '') <> ''
-         AND (
-           notify_on_duty = TRUE
-           OR (LOWER(COALESCE(department, '')) = LOWER($1) AND notify_on_business_hours = TRUE)
-         )`,
-      [department],
+         AND notify_on_duty = TRUE`,
     );
     return res.rows;
   }
@@ -125,10 +121,11 @@ export const ticketSlaNotifier = {
 
     let sentCount = 0;
     for (const user of users) {
-      const shouldNotifyOnDuty = user.whatsappEnabled && isOnDutyPeriod && user.notifyOnDuty;
+      const shouldNotifyOnDuty = isOnDutyPeriod && user.whatsappEnabled && user.notifyOnDuty;
       const shouldNotifyOnBusinessHours =
+        !isOnDutyPeriod &&
         user.whatsappEnabled &&
-        user.department.toLowerCase() === dept.toLowerCase() &&
+        (user.department || '').toLowerCase() === dept.toLowerCase() &&
         user.notifyOnBusinessHours;
 
       if (!shouldNotifyOnDuty && !shouldNotifyOnBusinessHours) continue;
